@@ -1,5 +1,15 @@
+<<<<<<< HEAD
 # Computer Vision Pipeline – Python Dependencies
 # Install with: pip install -r requirements.txt
 
 opencv-python>=4.8.0
 numpy>=1.24.0
+=======
+streamlit>=1.35.0
+pandas>=2.2.0
+numpy>=1.26.0
+matplotlib>=3.8.0
+seaborn>=0.13.0
+pillow>=10.2.0
+scipy>=1.12.0
+>>>>>>> 1414ed56f9d3300ca7a1f8eb3b34e852ef24e7c9

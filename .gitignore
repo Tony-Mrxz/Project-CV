@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Python
 __pycache__/
 *.py[cod]
@@ -42,3 +43,26 @@ Thumbs.db
 *.log
 runs/
 outputs/
+=======
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual Environment
+.venv/
+env/
+venv/
+ENV/
+
+# Matplotlib cache
+.matplotlib_cache/
+data/.mpl_cache/
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Streamlit runtime data
+.streamlit/
+>>>>>>> 1414ed56f9d3300ca7a1f8eb3b34e852ef24e7c9
