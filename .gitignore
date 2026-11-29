@@ -1,0 +1,21 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual Environment
+.venv/
+env/
+venv/
+ENV/
+
+# Matplotlib cache
+.matplotlib_cache/
+data/.mpl_cache/
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Streamlit runtime data
+.streamlit/
