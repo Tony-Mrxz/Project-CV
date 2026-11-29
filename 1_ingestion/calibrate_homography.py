@@ -9,12 +9,14 @@ Workflow
    (or sequentially if the display is too narrow).
 2. User clicks exactly 4 corresponding ground points on:
      • the camera view  (image pixels)
-     • the floorplan    (X_meters, Y_meters at 100 px / m)
-3. Computes H = cv2.getPerspectiveTransform(src, dst).
-4. Draws a verification grid overlay on the warped frame.
+     • the floorplan    (converted to true metric coordinates in metres)
+3. Computes H = cv2.getPerspectiveTransform(src_px, dst_meters) so H maps
+   camera pixels directly to true floor metres (e.g. 0–15 m).
+4. Draws a verification grid overlay on the warped frame (scaled by
+   FLOORPLAN_SCALE = 100 px / m for display only).
 5. Saves:
-     • data/homography_<cam_id>.npy   – 3×3 float64 matrix
-     • data/zones_<cam_id>.json       – zone polygon definitions
+     • data/homography_<cam_id>.npy   – 3×3 float64 matrix (pixels -> metres)
+     • data/zones_<cam_id>.json       – zone polygon definitions ("polygon")
 
 Usage
 -----
@@ -166,13 +168,13 @@ def build_default_zones(cam_id: str) -> list[dict]:
             "zone_id": "zone_A",
             "cam_id":  cam_id,
             "label":   "Entrance",
-            "polygon_meters": [[0, 0], [5, 0], [5, 4], [0, 4]],
+            "polygon": [[0, 0], [5, 0], [5, 4], [0, 4]],
         },
         {
             "zone_id": "zone_B",
             "cam_id":  cam_id,
             "label":   "Main Floor",
-            "polygon_meters": [[5, 0], [10, 0], [10, 8], [5, 8]],
+            "polygon": [[5, 0], [10, 0], [10, 8], [5, 8]],
         },
     ]
 
@@ -249,9 +251,9 @@ def main() -> None:
 
     # ── Step 2: Collect floorplan points (or parse --metric_coords) ─────────
     if args.metric_coords:
-        dst_pts = metric_string_to_pixels(args.metric_coords)
+        dst_pts_px = metric_string_to_pixels(args.metric_coords)
         dst_meters = metric_string_to_meters(args.metric_coords)
-        print(f"[calibrate] Using metric_coords: {dst_meters}")
+        print(f"[calibrate] Using metric_coords (metres): {dst_meters}")
     else:
         WIN_FP = "Floorplan  –  click 4 matching corners  (R=reset, Q=quit)"
         cv2.namedWindow(WIN_FP, cv2.WINDOW_NORMAL)
@@ -275,24 +277,29 @@ def main() -> None:
                 break
 
         cv2.destroyWindow(WIN_FP)
-        dst_pts = np.float32(collector_fp.points)
+        dst_pts_px = np.float32(collector_fp.points)
         dst_meters = [[float(x) / FLOORPLAN_SCALE, float(y) / FLOORPLAN_SCALE]
                       for x, y in collector_fp.points]
 
-    # ── Compute homography ───────────────────────────────────────────────────
-    H = cv2.getPerspectiveTransform(src_pts, dst_pts)
+    dst_pts_m = np.float32(dst_meters)
 
-    # Reprojection error
+    # ── Compute homography directly in true metres (pixels -> metres) ───────
+    H = cv2.getPerspectiveTransform(src_pts, dst_pts_m)
+
+    # Reprojection error (in metres and preview pixels)
     src_h = np.hstack([src_pts, np.ones((4, 1), dtype=np.float32)])
-    proj  = (H @ src_h.T).T
-    proj  = proj[:, :2] / proj[:, 2:3]
-    reproj_err = float(np.mean(np.linalg.norm(proj - dst_pts, axis=1)))
+    proj_m = (H @ src_h.T).T
+    proj_m = proj_m[:, :2] / proj_m[:, 2:3]
+    reproj_err_m = float(np.mean(np.linalg.norm(proj_m - dst_pts_m, axis=1)))
+    reproj_err_px = float(np.mean(np.linalg.norm(proj_m * FLOORPLAN_SCALE - dst_pts_px, axis=1)))
 
-    print(f"[calibrate] Homography computed. Reprojection error: {reproj_err:.3f} px")
+    print(f"[calibrate] Metric homography computed. Reprojection error: {reproj_err_m:.4f} m ({reproj_err_px:.3f} px)")
 
-    # ── Verification grid preview ────────────────────────────────────────────
+    # ── Verification grid preview (scale H only for visual display) ─────────
     h_fp, w_fp = floorplan_img.shape[:2]
-    warped = cv2.warpPerspective(cctv_frame, H, (w_fp, h_fp))
+    scale_preview = np.diag([float(FLOORPLAN_SCALE), float(FLOORPLAN_SCALE), 1.0])
+    H_preview = scale_preview @ H
+    warped = cv2.warpPerspective(cctv_frame, H_preview, (w_fp, h_fp))
     preview = draw_verification_grid(warped, floorplan_img)
 
     WIN_PREV = "Verification  –  press any key to save and close"
@@ -312,14 +319,16 @@ def main() -> None:
 
     zones = build_default_zones(args.cam_id)
     sidecar = {
-        "cam_id":           args.cam_id,
-        "timestamp":        datetime.now(timezone.utc).isoformat(),
-        "src_points_px":    [[int(x), int(y)] for x, y in src_pts.tolist()],
-        "dst_points_px":    [[int(x), int(y)] for x, y in dst_pts.tolist()],
-        "dst_points_meters": dst_meters,
-        "reprojection_error_px": reproj_err,
+        "cam_id":                  args.cam_id,
+        "timestamp":               datetime.now(timezone.utc).isoformat(),
+        "units":                   "meters",
+        "src_points_px":           [[int(x), int(y)] for x, y in src_pts.tolist()],
+        "dst_points_px":           [[int(x), int(y)] for x, y in dst_pts_px.tolist()],
+        "dst_points_meters":       dst_meters,
+        "reprojection_error_m":    reproj_err_m,
+        "reprojection_error_px":   reproj_err_px,
         "floorplan_scale_px_per_m": FLOORPLAN_SCALE,
-        "zones":            zones,
+        "zones":                   zones,
     }
     with open(json_path, "w") as f:
         json.dump(sidecar, f, indent=2)

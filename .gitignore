@@ -1,7 +1,7 @@
-<<<<<<< HEAD
 # Python
 __pycache__/
 *.py[cod]
+*$py.class
 *.pyo
 *.pyd
 .Python
@@ -9,9 +9,12 @@ __pycache__/
 dist/
 build/
 .eggs/
+
+# Virtual Environments
 .venv/
 venv/
 env/
+ENV/
 
 # Data & Media (large files — store separately)
 data/videos/*.mp4
@@ -19,12 +22,15 @@ data/videos/*.avi
 data/videos/*.mov
 data/frames/*.jpg
 data/frames/*.png
+data/.mpl_cache/
+.matplotlib_cache/
 
 # Models
 models/*.pt
 models/*.pth
 models/*.onnx
 models/*.weights
+*.pt
 
 # Jupyter
 .ipynb_checkpoints/
@@ -39,30 +45,8 @@ models/*.weights
 .DS_Store
 Thumbs.db
 
-# Logs & outputs
+# Streamlit runtime data & logs
+.streamlit/
 *.log
 runs/
 outputs/
-=======
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[cod]
-*$py.class
-
-# Virtual Environment
-.venv/
-env/
-venv/
-ENV/
-
-# Matplotlib cache
-.matplotlib_cache/
-data/.mpl_cache/
-
-# OS generated files
-.DS_Store
-Thumbs.db
-
-# Streamlit runtime data
-.streamlit/
->>>>>>> 1414ed56f9d3300ca7a1f8eb3b34e852ef24e7c9

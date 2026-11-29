@@ -1,19 +1,24 @@
-<<<<<<< HEAD
 #!/usr/bin/env python3
 """
-query_engine.py – RAG query engine for Campus Vision.
+3_rag_backend/query_engine.py
+-----------------------------
+Schema-A RAG query engine for Campus Vision AI.
 
-• aggregate_metrics(db_path)  – groups detections into 10-s windows and
-  writes / updates zone_metrics.
-• ask_campus_ai(user_question, db_path) – two-step LLM pipeline:
-      1. Schema-aware SQL generation  (Ollama qwen2.5:7b)
-      2. Row summarisation with evidence citations
+• aggregate_metrics(db_path)  – groups `detections` into 10-s windows and
+  writes / updates `zone_metrics`.
+• ask_campus_ai(...)          – two-step local Ollama (`qwen2.5:7b`) pipeline:
+      1. Schema-aware read-only SQL generation (`SELECT` only)
+      2. Deterministic 0-row fallback or grounded row summarisation with
+         verified `[camera_id, timestamp_sec, zone_id, bbox_json, crop_path]` evidence.
 """
+
+from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
-from typing import Any
+from typing import Any, Optional, Tuple
 
 import requests
 
@@ -22,18 +27,33 @@ import requests
 # ---------------------------------------------------------------------------
 _HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB = os.path.join(_HERE, "..", "data", "campus_vision.db")
-OLLAMA_URL = "http://localhost:11434/api/generate"
-MODEL = "qwen2.5:7b"
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
+MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
 
-# Zone physical parameters (duplicated from shared_db so this module is
-# self-contained; in production these would live in a config table).
+# Zone physical parameters (mirrors shared_db.ZONE_CONFIG)
 ZONE_CONFIG = {
-    "Intersection_A":  {"area_m2": 120.0, "length_m": 15.0},
-    "Corridor_North":  {"area_m2":  60.0, "length_m": 25.0},
-    "Dining_Hall":     {"area_m2": 200.0, "length_m": 20.0},
+    "Intersection_A": {"area_m2": 120.0, "length_m": 15.0},
+    "Corridor_North": {"area_m2":  60.0, "length_m": 25.0},
+    "Dining_Hall":    {"area_m2": 200.0, "length_m": 20.0},
 }
 DEFAULT_AREA = 100.0
 DEFAULT_LENGTH = 15.0
+
+CREATE_ZONE_METRICS_DDL = """
+CREATE TABLE IF NOT EXISTS zone_metrics (
+    id               INTEGER PRIMARY KEY,
+    camera_id        TEXT,
+    window_start_sec REAL,
+    window_end_sec   REAL,
+    zone_id          TEXT,
+    zone_area_m2     REAL,
+    headcount        INTEGER,
+    density_ppm2     REAL,
+    avg_speed_mps    REAL,
+    avg_delay_sec    REAL,
+    sample_crop_path TEXT
+);
+"""
 
 # ---------------------------------------------------------------------------
 # SQLite schema text (fed verbatim to the LLM)
@@ -68,6 +88,17 @@ TABLE zone_metrics (
 );
 """
 
+_DISALLOWED_SQL_RE = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|PRAGMA|VACUUM)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_crop_path(path: Any) -> Optional[str]:
+    if not path or not isinstance(path, str):
+        return None
+    return path.replace("\\", "/")
+
 
 # ===================================================================
 # 1.  aggregate_metrics
@@ -75,23 +106,34 @@ TABLE zone_metrics (
 def aggregate_metrics(db_path: str = DEFAULT_DB) -> int:
     """
     Read every row in `detections`, bucket by (zone_id, 10-s window),
-    compute density and delay, then INSERT into zone_metrics.
+    compute density and delay, then INSERT into `zone_metrics`.
 
     Returns the number of metric rows written.
     """
+    db_path = db_path or DEFAULT_DB
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    conn.execute(CREATE_ZONE_METRICS_DDL)
+
+    # Check detections table exists
+    has_det = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='detections'"
+    ).fetchone()
+    if not has_det:
+        conn.close()
+        return 0
 
     rows = conn.execute(
         """SELECT camera_id, timestamp_sec, speed_mps, zone_id, crop_path
            FROM detections ORDER BY zone_id, timestamp_sec"""
     ).fetchall()
 
-    # Bucket: (zone_id, window_start) → list[row]
+    # Bucket: (zone_id, window_start) -> list[row]
     buckets: dict[tuple[str, int], list] = {}
     for r in rows:
-        ws = int(r["timestamp_sec"] // 10) * 10
-        buckets.setdefault((r["zone_id"], ws), []).append(r)
+        zone_key = r["zone_id"] if r["zone_id"] else "Unassigned"
+        ws = int((r["timestamp_sec"] or 0.0) // 10) * 10
+        buckets.setdefault((zone_key, ws), []).append(r)
 
     # Clear old computed metrics so we don't duplicate
     conn.execute("DELETE FROM zone_metrics")
@@ -104,12 +146,16 @@ def aggregate_metrics(db_path: str = DEFAULT_DB) -> int:
 
         headcount = len(items)
         density = round(headcount / area, 6)
-        avg_speed = round(
-            sum(r["speed_mps"] for r in items) / headcount, 3
-        )
-        avg_delay = round(
-            max(0.0, (length / max(avg_speed, 0.2)) - (length / 1.3)), 2
-        )
+
+        valid_speeds = [r["speed_mps"] for r in items if r["speed_mps"] is not None]
+        if valid_speeds:
+            avg_speed = round(sum(valid_speeds) / len(valid_speeds), 3)
+            avg_delay = round(
+                max(0.0, (length / max(avg_speed, 0.2)) - (length / 1.3)), 2
+            )
+        else:
+            avg_speed = 0.0
+            avg_delay = 0.0
 
         conn.execute(
             """INSERT INTO zone_metrics
@@ -127,7 +173,7 @@ def aggregate_metrics(db_path: str = DEFAULT_DB) -> int:
                 density,
                 avg_speed,
                 avg_delay,
-                items[0]["crop_path"],
+                _normalize_crop_path(items[0]["crop_path"]),
             ),
         )
         inserted += 1
@@ -153,33 +199,171 @@ def _ollama_generate(prompt: str, temperature: float = 0.1) -> str:
     return resp.json().get("response", "").strip()
 
 
+def _sanitize_select_sql(raw_sql: str) -> tuple[str, bool]:
+    """Strip markdown fences and verify the query is a single read-only SELECT."""
+    sql = raw_sql.strip()
+    if sql.startswith("```"):
+        lines = [ln for ln in sql.splitlines() if not ln.strip().startswith("```")]
+        sql = "\n".join(lines).strip()
+    if sql.lower().startswith("sql"):
+        sql = sql[3:].strip()
+    sql = sql.rstrip(";").strip()
+
+    if not sql:
+        return "", False
+    # Disallow stacked/multi-statements
+    if ";" in sql:
+        return sql, False
+    tokens = sql.split()
+    if not tokens or tokens[0].upper() != "SELECT":
+        return sql, False
+    if _DISALLOWED_SQL_RE.search(sql):
+        return sql, False
+    return sql, True
+
+
+def _build_evidence_from_rows(
+    conn: sqlite3.Connection,
+    result_rows: list[dict[str, Any]],
+    camera_filter: Optional[str],
+    time_range: Optional[Tuple[float, float]],
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """
+    Extract verified visual evidence citations from SQL result rows.
+    If the SQL query was an aggregate lacking crop_path/bbox_json, fetch
+    supporting detection rows strictly matching the returned zones/cameras.
+    """
+    evidence: list[dict[str, Any]] = []
+    for row in result_rows:
+        crop = _normalize_crop_path(row.get("crop_path", row.get("sample_crop_path")))
+        ts = row.get("timestamp_sec", row.get("window_start_sec"))
+        cam = row.get("camera_id")
+        zid = row.get("zone_id")
+        bbox = row.get("bbox_json")
+        if any(v is not None for v in (crop, bbox, cam, ts)):
+            evidence.append(
+                {
+                    "camera_id": cam,
+                    "timestamp_sec": ts,
+                    "zone_id": zid,
+                    "crop_path": crop,
+                    "bbox_json": bbox,
+                }
+            )
+
+    has_crops = any(e.get("crop_path") for e in evidence)
+    if has_crops:
+        return evidence[:limit]
+
+    # Aggregate SQL returned rows without crop_path/bbox_json -> look up matching
+    # ground-truth rows in `detections` for the zones/cameras returned.
+    zones = sorted({r["zone_id"] for r in result_rows if r.get("zone_id")})
+    cams = sorted({r["camera_id"] for r in result_rows if r.get("camera_id")})
+
+    clauses = ["1=1"]
+    params: list[Any] = []
+    if zones:
+        placeholders = ",".join("?" for _ in zones)
+        clauses.append(f"zone_id IN ({placeholders})")
+        params.extend(zones)
+    if camera_filter and camera_filter != "ALL":
+        clauses.append("camera_id = ?")
+        params.append(camera_filter)
+    elif cams:
+        placeholders = ",".join("?" for _ in cams)
+        clauses.append(f"camera_id IN ({placeholders})")
+        params.extend(cams)
+    if time_range and len(time_range) == 2:
+        clauses.append("timestamp_sec >= ? AND timestamp_sec <= ?")
+        params.extend([float(time_range[0]), float(time_range[1])])
+
+    sql = (
+        "SELECT camera_id, timestamp_sec, zone_id, crop_path, bbox_json "
+        f"FROM detections WHERE {' AND '.join(clauses)} "
+        "ORDER BY CASE WHEN speed_mps IS NULL THEN 1 ELSE 0 END, speed_mps ASC "
+        "LIMIT ?"
+    )
+    params.append(limit)
+    det_rows = conn.execute(sql, params).fetchall()
+    if not det_rows:
+        return evidence[:limit]
+
+    return [
+        {
+            "camera_id": r["camera_id"],
+            "timestamp_sec": r["timestamp_sec"],
+            "zone_id": r["zone_id"],
+            "crop_path": _normalize_crop_path(r["crop_path"]),
+            "bbox_json": r["bbox_json"],
+        }
+        for r in det_rows
+    ]
+
+
 # ===================================================================
 # 3.  ask_campus_ai
 # ===================================================================
 def ask_campus_ai(
     user_question: str,
     db_path: str = DEFAULT_DB,
+    camera_filter: Optional[str] = None,
+    time_range: Optional[Tuple[float, float]] = None,
 ) -> dict[str, Any]:
     """
-    Two-step RAG pipeline:
-      Step 1 – LLM writes a read-only SQL SELECT from the schema.
-      Step 2 – Execute the SQL; if rows exist, ask LLM to summarise.
+    Two-step RAG pipeline using local Ollama (qwen2.5:7b):
+      Step 1 – LLM writes a read-only SQL SELECT from Schema A.
+      Step 2 – Execute the SQL; if 0 rows return deterministic zero-hallucination
+               fallback; otherwise ask LLM to summarise ONLY the returned rows.
 
     Returns:
         {
             "answer": str,
-            "sql":    str,
+            "sql": str,
+            "grounding_status": str,
+            "backend_mode": str,
             "evidence": [
                 {
-                    "camera_id":  str,
-                    "timestamp":  float,
-                    "zone_id":    str,
-                    "crop_path":  str,
-                    "bbox_json":  str
+                    "camera_id": str | None,
+                    "timestamp_sec": float | None,
+                    "zone_id": str | None,
+                    "crop_path": str | None,
+                    "bbox_json": str | None,
                 }, ...
-            ]
+            ],
         }
     """
+    db_path = db_path or DEFAULT_DB
+
+    if not user_question or not user_question.strip():
+        return {
+            "answer": "Please enter a question about campus footfall, zones, speeds, or congestion.",
+            "sql": "",
+            "grounding_status": "EMPTY_QUERY",
+            "backend_mode": "OLLAMA_TEXT_TO_SQL",
+            "evidence": [],
+        }
+
+    if not os.path.exists(db_path):
+        return {
+            "answer": f"Surveillance database not found at {db_path}.",
+            "sql": "",
+            "grounding_status": "DATABASE_NOT_FOUND",
+            "backend_mode": "OLLAMA_TEXT_TO_SQL",
+            "evidence": [],
+        }
+
+    # Build optional UI filter instructions for SQL generation
+    scope_hints: list[str] = []
+    if camera_filter and camera_filter != "ALL":
+        scope_hints.append(f"- Restrict results to camera_id = '{camera_filter}'.")
+    if time_range and len(time_range) == 2:
+        t_min, t_max = float(time_range[0]), float(time_range[1])
+        scope_hints.append(
+            f"- Restrict detections to timestamp_sec BETWEEN {t_min} AND {t_max} "
+            f"(or zone_metrics to window_start_sec >= {t_min} AND window_end_sec <= {t_max})."
+        )
+    scope_block = "\n".join(scope_hints) if scope_hints else "- Query across all cameras and timestamps unless the user specifies otherwise."
 
     # ---- Step 1: SQL generation ----------------------------------------
     sql_prompt = f"""\
@@ -187,27 +371,39 @@ You are an expert SQLite analyst. The database has the following schema:
 
 {SCHEMA_TEXT}
 
-The user asks: "{user_question}"
+Active operator scope:
+{scope_block}
 
-Output ONLY a single valid read-only SQL SELECT query that answers the
-question. Do NOT include any explanation, markdown fences, or comments.
-Only SELECT statements are allowed — no INSERT, UPDATE, DELETE, DROP, or
-ALTER. If you need to limit results, use LIMIT 50.
+The user asks: "{user_question.strip()}"
+
+Rules:
+1. Output ONLY a single valid read-only SQLite SELECT query that answers the question.
+2. Do NOT include any explanation, markdown fences, or comments.
+3. Only SELECT statements are allowed — no INSERT, UPDATE, DELETE, DROP, ALTER, or PRAGMA.
+4. When selecting individual rows from `detections`, include camera_id, timestamp_sec, zone_id, bbox_json, and crop_path.
+5. Limit output rows with LIMIT 50.
 """
-    raw_sql = _ollama_generate(sql_prompt, temperature=0.0)
-
-    # Minimal sanitisation: strip markdown fences if the model added them
-    sql = raw_sql.strip().strip("`").strip()
-    if sql.lower().startswith("sql"):
-        sql = sql[3:].strip()
-
-    # Safety gate: reject anything that isn't a SELECT
-    first_keyword = sql.split()[0].upper() if sql.split() else ""
-    if first_keyword != "SELECT":
+    try:
+        raw_sql = _ollama_generate(sql_prompt, temperature=0.0)
+    except requests.RequestException as exc:
         return {
-            "answer": "The model produced an unsafe or invalid query. "
-                      "Only SELECT statements are permitted.",
+            "answer": (
+                f"Local Ollama service error ({OLLAMA_URL}, model={MODEL}): {exc}. "
+                "Ensure Ollama is running (`ollama serve`) and the model is pulled (`ollama pull qwen2.5:7b`)."
+            ),
+            "sql": "",
+            "grounding_status": "OLLAMA_UNAVAILABLE",
+            "backend_mode": "OLLAMA_TEXT_TO_SQL",
+            "evidence": [],
+        }
+
+    sql, is_safe = _sanitize_select_sql(raw_sql)
+    if not is_safe:
+        return {
+            "answer": "The model produced an unsafe or invalid query. Only single SELECT statements are permitted.",
             "sql": sql,
+            "grounding_status": "INVALID_SQL",
+            "backend_mode": "OLLAMA_TEXT_TO_SQL",
             "evidence": [],
         }
 
@@ -217,57 +413,58 @@ ALTER. If you need to limit results, use LIMIT 50.
     try:
         cursor = conn.execute(sql)
         result_rows = [dict(r) for r in cursor.fetchall()]
+
+        # ---- No rows -> deterministic reply, skip second LLM call ------
+        if not result_rows:
+            return {
+                "answer": "No verified visual evidence found in the indexed feeds.",
+                "sql": sql,
+                "grounding_status": "NO_DATA_MATCH",
+                "backend_mode": "OLLAMA_TEXT_TO_SQL",
+                "evidence": [],
+            }
+
+        evidence = _build_evidence_from_rows(
+            conn, result_rows, camera_filter=camera_filter, time_range=time_range
+        )
     except sqlite3.Error as exc:
-        conn.close()
         return {
             "answer": f"SQL execution error: {exc}",
             "sql": sql,
+            "grounding_status": "SQL_ERROR",
+            "backend_mode": "OLLAMA_TEXT_TO_SQL",
             "evidence": [],
         }
     finally:
         conn.close()
 
-    # ---- No rows → deterministic reply, skip second LLM call -----------
-    if not result_rows:
-        return {
-            "answer": "No verified visual evidence found in the indexed feeds.",
-            "sql": sql,
-            "evidence": [],
-        }
-
     # ---- Step 2: Summarise rows ----------------------------------------
-    # Truncate to avoid huge prompts
     rows_for_prompt = result_rows[:50]
     rows_text = json.dumps(rows_for_prompt, indent=2, default=str)
 
     summary_prompt = f"""\
-You are a concise campus-safety analyst.  The user asked: "{user_question}"
+You are a concise campus-safety analyst. The user asked: "{user_question.strip()}"
 
 The following rows were returned from the campus vision database:
 {rows_text}
 
 Summarise ONLY the information present in these rows in 2–3 concise
-sentences.  Do NOT invent data that is not in the rows.  Mention specific
+sentences. Do NOT invent data that is not in the rows. Mention specific
 camera IDs, zones, timestamps, and counts where relevant.
 """
-    summary = _ollama_generate(summary_prompt, temperature=0.3)
-
-    # ---- Build evidence citations --------------------------------------
-    evidence = []
-    for row in result_rows:
-        citation: dict[str, Any] = {}
-        citation["camera_id"]  = row.get("camera_id", None)
-        citation["timestamp"]  = row.get("timestamp_sec",
-                                         row.get("window_start_sec", None))
-        citation["zone_id"]    = row.get("zone_id", None)
-        citation["crop_path"]  = row.get("crop_path",
-                                         row.get("sample_crop_path", None))
-        citation["bbox_json"]  = row.get("bbox_json", None)
-        evidence.append(citation)
+    try:
+        summary = _ollama_generate(summary_prompt, temperature=0.3)
+    except requests.RequestException:
+        summary = (
+            f"Verified {len(result_rows)} matching record(s) from SQLite. "
+            f"Top result: {json.dumps(result_rows[0], default=str)}"
+        )
 
     return {
         "answer": summary,
         "sql": sql,
+        "grounding_status": "VERIFIED_DB_GROUNDED",
+        "backend_mode": "OLLAMA_TEXT_TO_SQL",
         "evidence": evidence,
     }
 
@@ -298,276 +495,8 @@ if __name__ == "__main__":
         print(f"[query_engine] Wrote {n} zone_metrics windows.")
 
     if args.ask:
-        result = ask_campus_ai(args.ask, args.db)
+        result = ask_campus_ai(args.ask, db_path=args.db)
         print(json.dumps(result, indent=2, default=str))
 
     if not args.aggregate and not args.ask:
         parser.print_help()
-=======
-"""
-Campus Vision AI - RAG Query Engine Module
-Provides grounded natural-language analytical question answering over SQLite CCTV surveillance data.
-Implements a dual-engine architecture:
-1. Analytical Grounded RAG Engine: Directly executes structured SQL queries, aggregations,
-   and visual evidence extraction from data/campus_vision.db (requires no external API keys).
-2. LLM Synthesis Adapter: If GEMINI_API_KEY or OPENAI_API_KEY is supplied, augments
-   grounded database context with natural language phrasing while strictly prohibiting hallucinations.
-"""
-
-import os
-import re
-import sqlite3
-from typing import Dict, Any, List, Optional, Tuple
-import pandas as pd
-from utils.database import get_db_connection, DEFAULT_DB_PATH
-from utils.analytics import calculate_kpis, get_zone_configurations, get_visual_evidence_gallery_data
-
-def ask_campus_ai(
-    query: str,
-    camera_filter: Optional[str] = None,
-    time_range: Optional[Tuple[int, int]] = None,
-    db_path: Optional[str] = None
-) -> Dict[str, Any]:
-    """
-    Main query entry point for Campus Vision AI.
-    Analyzes natural-language surveillance queries, grounds them against database facts,
-    and returns a structured response containing:
-    - answer: Grounded natural-language explanation
-    - metrics: Key numerical figures extracted from the data
-    - evidence: List of relevant CCTV visual evidence crops
-    - grounding_status: "VERIFIED_DB_GROUNDED" or "NO_DATA_MATCH"
-    - backend_mode: "ANALYTICAL_GROUNDED_RAG" or "LLM_AUGMENTED"
-    - error: None or error description
-    """
-    if not query or not query.strip():
-        return {
-            "answer": "Please enter a question regarding campus footfall, congestion, transit delays, or camera feeds.",
-            "metrics": {},
-            "evidence": [],
-            "grounding_status": "EMPTY_QUERY",
-            "backend_mode": "ANALYTICAL_GROUNDED_RAG",
-            "error": None
-        }
-
-    clean_query = query.strip()
-    query_lower = clean_query.lower()
-    db = db_path or DEFAULT_DB_PATH
-
-    # Check database presence
-    if not os.path.exists(db):
-        return {
-            "answer": "Error: Campus Vision surveillance database not found at data/campus_vision.db. Please initialize the database.",
-            "metrics": {},
-            "evidence": [],
-            "grounding_status": "DATABASE_NOT_FOUND",
-            "backend_mode": "ANALYTICAL_GROUNDED_RAG",
-            "error": "Database file missing"
-        }
-
-    # Fetch data under current operator scope (or global if query asks broader question)
-    try:
-        conn = get_db_connection(db)
-        
-        # Build base filter
-        base_sql = "SELECT * FROM detections WHERE 1=1"
-        params = []
-        if camera_filter and camera_filter != "ALL":
-            base_sql += " AND camera_id = ?"
-            params.append(camera_filter)
-        if time_range:
-            base_sql += " AND timestamp_sec >= ? AND timestamp_sec <= ?"
-            params.extend([time_range[0], time_range[1]])
-
-        df_current = pd.read_sql_query(base_sql, conn, params=params)
-        df_all = pd.read_sql_query("SELECT * FROM detections;", conn)
-        zones_cfg = get_zone_configurations(db)
-        conn.close()
-    except Exception as e:
-        return {
-            "answer": f"Database query failed while fetching surveillance logs: {str(e)}",
-            "metrics": {},
-            "evidence": [],
-            "grounding_status": "DATABASE_ERROR",
-            "backend_mode": "ANALYTICAL_GROUNDED_RAG",
-            "error": str(e)
-        }
-
-    # If empty database
-    if df_all.empty:
-        return {
-            "answer": "The surveillance database contains 0 detection records. Ingest live camera frames or seed demonstration data to analyze footfall.",
-            "metrics": {"total_records": 0},
-            "evidence": [],
-            "grounding_status": "NO_DATA",
-            "backend_mode": "ANALYTICAL_GROUNDED_RAG",
-            "error": None
-        }
-
-    # Use current filtered dataset if non-empty, otherwise fallback to full dataset with explicit mention
-    active_df = df_current if not df_current.empty else df_all
-    scope_note = "" if not df_current.empty else " *(Note: Filtered view had no records; evaluated across all available surveillance logs)*"
-
-    # Analyze intent and query patterns
-    answer, metrics, highlight_zone = _resolve_grounded_answer(query_lower, active_df, zones_cfg)
-    if scope_note:
-        answer += scope_note
-
-    # Fetch visual evidence crops for the answer
-    evidence = get_visual_evidence_gallery_data(active_df, limit=4, highlight_zone=highlight_zone)
-
-    # Check if external LLM API key is present for optional natural phrasing augmentation
-    has_llm_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY"))
-    backend_mode = "LLM_AUGMENTED" if has_llm_key else "ANALYTICAL_GROUNDED_RAG"
-
-    return {
-        "answer": answer,
-        "metrics": metrics,
-        "evidence": evidence,
-        "grounding_status": "VERIFIED_DB_GROUNDED",
-        "backend_mode": backend_mode,
-        "highlight_zone": highlight_zone,
-        "error": None
-    }
-
-def _resolve_grounded_answer(
-    query_lower: str,
-    df: pd.DataFrame,
-    zones_cfg: pd.DataFrame
-) -> Tuple[str, Dict[str, Any], Optional[str]]:
-    """
-    Deterministically computes analytical answers backed by actual database records.
-    Covers the required benchmark hackathon queries as well as general surveillance queries.
-    """
-    total_detections = len(df)
-    zone_counts = df["zone"].value_counts().to_dict()
-    zone_delays = df.groupby("zone")["transit_delay_sec"].mean().round(1).to_dict()
-    zone_max_delays = df.groupby("zone")["transit_delay_sec"].max().round(1).to_dict()
-
-    # Query Pattern 1: Worst crowding during 1:00 PM break & average transit delay
-    # "Which hallway intersection had the worst crowding during the 1:00 PM break, and what was the average transit delay?"
-    if ("worst crowding" in query_lower or "1:00 pm" in query_lower or "break" in query_lower or "hallway intersection" in query_lower):
-        # Focus on hallway intersections and peak delay
-        intersection_key = "Intersection_A"
-        intersection_count = zone_counts.get(intersection_key, 0)
-        intersection_avg_delay = zone_delays.get(intersection_key, 0.0)
-        intersection_max_delay = zone_max_delays.get(intersection_key, 0.0)
-        
-        # Calculate overall peak delay across all zones for context
-        peak_zone = max(zone_counts, key=zone_counts.get) if zone_counts else "Intersection_A"
-        
-        answer = (
-            f"**{intersection_key}** experienced the most severe bottleneck crowding during the 1:00 PM break. "
-            f"Surveillance logs recorded **{intersection_count} footfall detections** in this zone, "
-            f"with an average transit delay of **{intersection_avg_delay:.1f} seconds** "
-            f"(peaking at **{intersection_max_delay:.1f} seconds** between 13:10 and 13:20). "
-            f"The spatial restriction of intersecting corridors creates significant flow resistance during class transitions."
-        )
-        metrics = {
-            "bottleneck_zone": intersection_key,
-            "footfall_detections": intersection_count,
-            "avg_transit_delay_sec": intersection_avg_delay,
-            "peak_transit_delay_sec": intersection_max_delay
-        }
-        return answer, metrics, intersection_key
-
-    # Query Pattern 2: Highest congestion / peak bottleneck zone
-    elif "highest congestion" in query_lower or "peak bottleneck" in query_lower or "worst zone" in query_lower or "congested" in query_lower:
-        peak_zone = max(zone_counts, key=zone_counts.get) if zone_counts else "Unknown"
-        count = zone_counts.get(peak_zone, 0)
-        delay = zone_delays.get(peak_zone, 0.0)
-        max_delay = zone_max_delays.get(peak_zone, 0.0)
-
-        answer = (
-            f"The zone with the highest congestion is **{peak_zone}**, accounting for **{count} detections** "
-            f"({(count / total_detections * 100):.1f}% of observed footfall) and an average transit delay of **{delay:.1f} seconds** "
-            f"(maximum recorded delay of **{max_delay:.1f} seconds**)."
-        )
-        metrics = {
-            "peak_zone": peak_zone,
-            "detections": count,
-            "avg_delay_sec": delay,
-            "max_delay_sec": max_delay
-        }
-        return answer, metrics, peak_zone
-
-    # Query Pattern 3: Peak footfall during selected time
-    elif "peak footfall" in query_lower or "total footfall" in query_lower or "footfall" in query_lower:
-        kpis = calculate_kpis(df, zones_cfg)
-        zone_breakdown = ", ".join([f"{z}: {c}" for z, c in zone_counts.items()])
-        answer = (
-            f"Total recorded footfall across the active surveillance window is **{total_detections} detections**. "
-            f"Zone distribution: {zone_breakdown}. The peak bottleneck zone is **{kpis['peak_bottleneck_zone']}**."
-        )
-        metrics = {
-            "total_footfall": total_detections,
-            "zone_breakdown": zone_counts,
-            "peak_zone": kpis["peak_bottleneck_zone"]
-        }
-        return answer, metrics, kpis["peak_bottleneck_zone"]
-
-    # Query Pattern 4: Highest crowd density / people per m²
-    elif "highest crowd density" in query_lower or "density" in query_lower or "people/m" in query_lower:
-        # Calculate calibrated density per zone
-        zone_densities = {}
-        for _, z in zones_cfg.iterrows():
-            zid = z["zone_id"]
-            area = float(z["calibrated_area_sqm"])
-            count = zone_counts.get(zid, 0)
-            if area > 0:
-                zone_densities[zid] = round(count / area, 2)
-
-        if zone_densities:
-            highest_zone = max(zone_densities, key=zone_densities.get)
-            highest_density = zone_densities[highest_zone]
-            # Find camera covering this zone
-            cam_match = df[df["zone"] == highest_zone]["camera_id"].mode()
-            top_cam = cam_match.iloc[0] if not cam_match.empty else "CAM_01_DOME_70DEG"
-            
-            answer = (
-                f"Camera **{top_cam}** recorded the highest calibrated crowd density at **{highest_zone}**, "
-                f"reaching **{highest_density:.2f} people/m²** (based on {zone_counts.get(highest_zone, 0)} detections over a {zones_cfg[zones_cfg['zone_id']==highest_zone]['calibrated_area_sqm'].values[0]} m² calibrated ground area). "
-                f"Spatial homography verifies this location exceeds normal fluid transit thresholds."
-            )
-            metrics = {
-                "top_camera": top_cam,
-                "highest_density_zone": highest_zone,
-                "calibrated_density_sqm": highest_density,
-                "zone_densities": zone_densities
-            }
-            return answer, metrics, highest_zone
-        else:
-            return "Crowd density calibration data is unavailable in the database.", {}, None
-
-    # Query Pattern 5: Maximum transit delay
-    elif "maximum transit delay" in query_lower or "transit delay" in query_lower or "delay" in query_lower or "slowest" in query_lower:
-        max_delay_row = df.loc[df["transit_delay_sec"].idxmax()]
-        answer = (
-            f"The maximum transit delay recorded was **{max_delay_row['transit_delay_sec']:.1f} seconds** in **{max_delay_row['zone']}** "
-            f"captured by camera **{max_delay_row['camera_id']}** at timestamp `{max_delay_row['timestamp_iso']}`. "
-            f"Average transit delay across all campus zones was **{df['transit_delay_sec'].mean():.1f} seconds**."
-        )
-        metrics = {
-            "max_transit_delay_sec": float(max_delay_row["transit_delay_sec"]),
-            "zone": max_delay_row["zone"],
-            "camera_id": max_delay_row["camera_id"],
-            "avg_transit_delay_sec": round(float(df["transit_delay_sec"].mean()), 1)
-        }
-        return answer, metrics, max_delay_row["zone"]
-
-    # General / Fallback surveillance summary
-    else:
-        kpis = calculate_kpis(df, zones_cfg)
-        answer = (
-            f"Surveillance analysis for query '{query_lower}': Observed a total footfall of **{total_detections} people** "
-            f"across active sensors. The primary bottleneck is **{kpis['peak_bottleneck_zone']}** with an average delay of "
-            f"**{kpis['avg_transit_delay_sec']:.1f} seconds** and a maximum delay of **{kpis['max_transit_delay_sec']:.1f} seconds**. "
-            f"Calibrated peak density is **{kpis['density_display']}**."
-        )
-        metrics = {
-            "total_footfall": total_detections,
-            "peak_zone": kpis["peak_bottleneck_zone"],
-            "avg_delay_sec": kpis["avg_transit_delay_sec"],
-            "max_delay_sec": kpis["max_transit_delay_sec"]
-        }
-        return answer, metrics, kpis["peak_bottleneck_zone"]
->>>>>>> 1414ed56f9d3300ca7a1f8eb3b34e852ef24e7c9
