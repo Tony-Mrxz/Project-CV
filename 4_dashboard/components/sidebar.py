@@ -7,6 +7,10 @@ Sidebar controls for Campus Vision AI (Schema A).
 from __future__ import annotations
 
 import datetime
+import glob
+import os
+import subprocess
+import sys
 from typing import Any, Dict
 
 import streamlit as st
@@ -56,6 +60,86 @@ def render_sidebar() -> Dict[str, Any]:
         )
     else:
         st.sidebar.info("📼 **Archive Mode**: Querying stored SQLite surveillance telemetry.")
+
+        st.sidebar.markdown(
+            """
+            <div style="background: #161b22; border: 1px solid #388bfd; border-radius: 6px; padding: 10px; margin: 12px 0 8px 0;">
+                <div style="font-weight: 700; color: #58a6ff; font-size: 0.85rem; margin-bottom: 4px;">
+                    📥 Insert MP4 Video Feed
+                </div>
+                <div style="font-size: 0.72rem; color: #8b949e;">
+                    Insert a local .mp4 to run YOLOv11n-pose + ByteTrack & update metrics.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        uploaded_video = st.sidebar.file_uploader(
+            "Upload .mp4 Video File",
+            type=["mp4"],
+            key="sidebar_mp4_uploader",
+        )
+
+        existing_mp4s = sorted(glob.glob(os.path.join("data", "videos", "*.mp4")))
+        existing_choice = None
+        if existing_mp4s:
+            existing_choice = st.sidebar.selectbox(
+                "Or pick from data/videos/",
+                options=["-- Upload file above --"] + existing_mp4s,
+                index=0,
+                key="sidebar_existing_video_select",
+            )
+
+        default_name = "cam_custom01"
+        if existing_choice and existing_choice != "-- Upload file above --":
+            default_name = os.path.splitext(os.path.basename(existing_choice))[0]
+
+        custom_cam_id = st.sidebar.text_input("Camera Channel ID", value=default_name, key="sidebar_cam_id_input")
+        max_f = st.sidebar.number_input(
+            "Frames to Process",
+            min_value=30,
+            max_value=3000,
+            value=120,
+            step=30,
+            key="sidebar_max_f",
+        )
+
+        if st.sidebar.button("🚀 Process & Ingest MP4", key="btn_ingest_mp4", use_container_width=True):
+            target_video_path = None
+            if uploaded_video is not None:
+                save_dir = os.path.join("data", "videos")
+                os.makedirs(save_dir, exist_ok=True)
+                target_video_path = os.path.join(save_dir, f"{custom_cam_id}.mp4")
+                with open(target_video_path, "wb") as f:
+                    f.write(uploaded_video.getbuffer())
+            elif existing_choice and existing_choice != "-- Upload file above --":
+                target_video_path = existing_choice
+
+            if not target_video_path or not os.path.exists(target_video_path):
+                st.sidebar.error("Please upload an .mp4 or pick one from data/videos/.")
+            else:
+                with st.sidebar.status(f"Processing {custom_cam_id}..."):
+                    st.write("Running YOLOv11n-pose + ByteTrack...")
+                    res = subprocess.run(
+                        [
+                            sys.executable,
+                            "1_ingestion/ingest_video.py",
+                            "--video",
+                            target_video_path,
+                            "--cam_id",
+                            custom_cam_id,
+                            "--max-frames",
+                            str(max_f),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if res.returncode == 0:
+                        st.sidebar.success(f"Channel {custom_cam_id} ingested!")
+                        st.rerun()
+                    else:
+                        st.sidebar.error(f"Processing failed: {res.stderr or res.stdout}")
 
     st.sidebar.markdown("### 📷 Camera Selection")
     cams = get_registered_cameras()

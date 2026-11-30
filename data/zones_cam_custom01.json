@@ -1,0 +1,110 @@
+{
+  "cam_id": "cam_custom01",
+  "timestamp": "2026-11-30T17:02:40.970516+00:00",
+  "units": "meters",
+  "src_points_px": [
+    [
+      96,
+      342
+    ],
+    [
+      544,
+      342
+    ],
+    [
+      416,
+      162
+    ],
+    [
+      224,
+      162
+    ]
+  ],
+  "dst_points_px": [
+    [
+      0,
+      0
+    ],
+    [
+      1000,
+      0
+    ],
+    [
+      1000,
+      800
+    ],
+    [
+      0,
+      800
+    ]
+  ],
+  "dst_points_meters": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      10.0,
+      0.0
+    ],
+    [
+      10.0,
+      8.0
+    ],
+    [
+      0.0,
+      8.0
+    ]
+  ],
+  "reprojection_error_m": 1.636785944875946e-15,
+  "reprojection_error_px": 1.7256037868459585e-13,
+  "floorplan_scale_px_per_m": 100,
+  "zones": [
+    {
+      "zone_id": "cam_custom01_zone_A",
+      "cam_id": "cam_custom01",
+      "label": "Concourse_West",
+      "polygon": [
+        [
+          0,
+          0
+        ],
+        [
+          5,
+          0
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          0,
+          8
+        ]
+      ]
+    },
+    {
+      "zone_id": "cam_custom01_zone_B",
+      "cam_id": "cam_custom01",
+      "label": "Concourse_East",
+      "polygon": [
+        [
+          5,
+          0
+        ],
+        [
+          10,
+          0
+        ],
+        [
+          10,
+          8
+        ],
+        [
+          5,
+          8
+        ]
+      ]
+    }
+  ]
+}

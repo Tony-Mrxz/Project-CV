@@ -14,7 +14,16 @@ from PIL import Image
 
 
 def _resolve_preview_image(camera_id: str, df_filtered: pd.DataFrame) -> tuple[str | None, str]:
-    """Return (image_path, caption_source) from DB crops or fallback preview assets."""
+    """Return (image_path, caption_source) from camera frames, DB crops, or fallback preview assets."""
+    # Check for direct camera full-frame captures
+    for cand in [
+        f"data/frames/{camera_id}_frame.jpg",
+        f"assets/images/{camera_id}_frame.jpg",
+        f"data/calibration_{camera_id}_preview.jpg",
+    ]:
+        if os.path.exists(cand) and os.path.getsize(cand) > 1000:
+            return cand, "Surveillance Frame Feed"
+
     if df_filtered is not None and not df_filtered.empty and "crop_path" in df_filtered.columns:
         subset = df_filtered
         if camera_id != "ALL" and "camera_id" in subset.columns:

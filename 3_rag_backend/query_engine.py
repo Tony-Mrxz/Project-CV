@@ -27,9 +27,8 @@ import requests
 # ---------------------------------------------------------------------------
 _HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB = os.path.join(_HERE, "..", "data", "campus_vision.db")
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11435/api/generate")
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
-
 # Zone physical parameters (mirrors shared_db.ZONE_CONFIG)
 ZONE_CONFIG = {
     "Intersection_A": {"area_m2": 120.0, "length_m": 15.0},

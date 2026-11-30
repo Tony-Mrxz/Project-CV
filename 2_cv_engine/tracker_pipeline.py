@@ -423,7 +423,15 @@ class TrackerPipeline:
                 self.last_seen.pop(track_id, None)
                 self.tracks.pop(track_id, None)
 
-    def run(self, source, fps: Optional[float] = None, width: Optional[int] = None, height: Optional[int] = None) -> int:
+    def run(
+        self,
+        source,
+        fps: Optional[float] = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        max_frames: Optional[int] = None,
+        start_frame: int = 0,
+    ) -> int:
         capture = cv2.VideoCapture(source)
         if not capture.isOpened():
             raise RuntimeError(f"cannot open video source: {source!r}")
@@ -432,26 +440,56 @@ class TrackerPipeline:
         if height:
             capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
 
+        if start_frame > 0:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+
         live = isinstance(source, int) or str(source).startswith(("rtsp://", "rtmp://", "http://", "https://"))
         stream_fps = capture.get(cv2.CAP_PROP_FPS)
         if fps is None:
             fps = stream_fps if stream_fps > 1.0 else 25.0
         started_wall = time.time()
 
-        frame_idx = -1
+        frame_idx = max(0, start_frame) - 1
+        processed = 0
         total = 0
+        frames_dir = os.path.join(self.crops_dir, "..", "frames")
+        os.makedirs(frames_dir, exist_ok=True)
+        frame_saved = False
+
         try:
             while True:
                 ok, frame = capture.read()
                 if not ok:
                     break
                 frame_idx += 1
+                if max_frames is not None and processed >= max_frames:
+                    break
+                processed += 1
                 stamp = time.time() if live else round(frame_idx / fps, 3)
-                total += len(self.process_frame(frame, frame_idx, stamp))
+                det_records = self.process_frame(frame, frame_idx, stamp)
+                total += len(det_records)
+
+                # Save an annotated reference frame snapshot for the operator dashboard
+                if not frame_saved and (len(det_records) > 0 or frame_idx >= 30):
+                    ann_frame = frame.copy()
+                    for rec in det_records:
+                        b = json.loads(rec["bbox_json"])
+                        cv2.rectangle(ann_frame, (int(b["x1"]), int(b["y1"])), (int(b["x2"]), int(b["y2"])), (0, 230, 118), 2)
+                        cv2.putText(
+                            ann_frame,
+                            f"ID:{rec['track_id']} {rec.get('zone_id') or ''}",
+                            (int(b["x1"]), max(20, int(b["y1"]) - 6)),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5,
+                            (0, 230, 118),
+                            2,
+                        )
+                    cv2.imwrite(os.path.join(frames_dir, f"{self.camera_id}_frame.jpg"), ann_frame)
+                    frame_saved = True
         finally:
             capture.release()
             self.writer.flush()
-            print(f"[{self.camera_id}] {frame_idx + 1} frames -> {total} detection rows")
+            print(f"[{self.camera_id}] {processed} frames -> {total} detection rows")
         return total
 
 
@@ -471,6 +509,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fps", type=float, default=None, help="override frame rate used for timestamps")
     parser.add_argument("--width", type=int, default=None, help="force capture width (live cameras)")
     parser.add_argument("--height", type=int, default=None, help="force capture height (live cameras)")
+    parser.add_argument("--max-frames", type=int, default=None, help="stop tracking after processing N frames")
+    parser.add_argument("--start-frame", type=int, default=0, help="start tracking from frame N (skips intro screens)")
     return parser
 
 
@@ -498,7 +538,14 @@ def main(argv: Optional[list[str]] = None) -> None:
     )
 
     try:
-        pipeline.run(source, fps=args.fps, width=args.width, height=args.height)
+        pipeline.run(
+            source,
+            fps=args.fps,
+            width=args.width,
+            height=args.height,
+            max_frames=args.max_frames,
+            start_frame=args.start_frame,
+        )
     finally:
         pipeline.writer.close()
 

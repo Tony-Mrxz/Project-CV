@@ -22,6 +22,8 @@ data/videos/*.avi
 data/videos/*.mov
 data/frames/*.jpg
 data/frames/*.png
+data/crops/cam_*.jpg
+data/calibration_*_preview.jpg
 data/.mpl_cache/
 .matplotlib_cache/
 

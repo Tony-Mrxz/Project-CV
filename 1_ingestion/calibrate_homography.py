@@ -165,15 +165,15 @@ def build_default_zones(cam_id: str) -> list[dict]:
     """
     return [
         {
-            "zone_id": "zone_A",
+            "zone_id": f"{cam_id}_zone_A",
             "cam_id":  cam_id,
-            "label":   "Entrance",
-            "polygon": [[0, 0], [5, 0], [5, 4], [0, 4]],
+            "label":   "Concourse_West",
+            "polygon": [[0, 0], [5, 0], [5, 8], [0, 8]],
         },
         {
-            "zone_id": "zone_B",
+            "zone_id": f"{cam_id}_zone_B",
             "cam_id":  cam_id,
-            "label":   "Main Floor",
+            "label":   "Concourse_East",
             "polygon": [[5, 0], [10, 0], [10, 8], [5, 8]],
         },
     ]
@@ -185,7 +185,7 @@ def build_default_zones(cam_id: str) -> list[dict]:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Calibrate CCTV → floorplan homography interactively.")
+        description="Calibrate CCTV → floorplan homography interactively or automatically.")
     p.add_argument("--video",          required=True,
                    help="Path to CCTV video (first frame is used)")
     p.add_argument("--floorplan",      default=None,
@@ -195,6 +195,12 @@ def parse_args() -> argparse.Namespace:
                    help="Directory to save .npy and .json files")
     p.add_argument("--metric_coords",  default=None,
                    help='4 floorplan points in metres: "x0,y0 x1,y1 x2,y2 x3,y3"')
+    p.add_argument("--src_coords",     default=None,
+                   help='4 camera floor points in pixels: "x0,y0 x1,y1 x2,y2 x3,y3"')
+    p.add_argument("--auto",           action="store_true",
+                   help="Automatically estimate 4 ground perspective points based on video frame resolution")
+    p.add_argument("--no-gui",         action="store_true",
+                   help="Headless mode: skip OpenCV GUI windows and save calibration preview to disk")
     return p.parse_args()
 
 
@@ -224,36 +230,57 @@ def main() -> None:
                     (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (100, 100, 100), 2)
 
     # ── Step 1: Collect CCTV points ─────────────────────────────────────────
-    WIN_CAM = "CCTV Frame  –  click 4 floor corners  (R=reset, Q=quit)"
-    cv2.namedWindow(WIN_CAM, cv2.WINDOW_NORMAL)
-    collector_cam = PointCollector(WIN_CAM)
-    cv2.setMouseCallback(WIN_CAM, collector_cam.callback)
+    if args.src_coords:
+        pairs = [p.split(",") for p in args.src_coords.strip().split()]
+        if len(pairs) != 4:
+            sys.exit("[ERROR] --src_coords must contain exactly 4 'x,y' pairs.")
+        src_pts = np.float32([[float(x), float(y)] for x, y in pairs])
+        print(f"[calibrate] Using CLI src_coords (pixels): {src_pts.tolist()}")
+    elif args.auto:
+        # Standard perspective ground trapezoid for CCTV overhead angles
+        src_pts = np.float32([
+            [w_cc * 0.15, h_cc * 0.95],  # bottom-left
+            [w_cc * 0.85, h_cc * 0.95],  # bottom-right
+            [w_cc * 0.65, h_cc * 0.45],  # top-right
+            [w_cc * 0.35, h_cc * 0.45],  # top-left
+        ])
+        print(f"[calibrate] Auto-estimated ground trapezoid (pixels):\n{src_pts.tolist()}")
+    else:
+        WIN_CAM = "CCTV Frame  –  click 4 floor corners  (R=reset, Q=quit)"
+        cv2.namedWindow(WIN_CAM, cv2.WINDOW_NORMAL)
+        collector_cam = PointCollector(WIN_CAM)
+        cv2.setMouseCallback(WIN_CAM, collector_cam.callback)
 
-    print("[calibrate] Step 1: click 4 floor corners on the CCTV frame.")
-    while True:
-        display = draw_points(cctv_frame, collector_cam.points, "C")
-        cv2.imshow(WIN_CAM, display)
-        key = cv2.waitKey(30) & 0xFF
-        if key == ord("r"):
-            collector_cam.reset()
-        elif key == ord("q"):
-            cv2.destroyAllWindows()
-            sys.exit("[calibrate] Aborted by user.")
-        elif key == ord(" ") and collector_cam.done:
-            break
-        elif collector_cam.done:
-            # Auto-advance after a short pause
-            cv2.waitKey(500)
-            break
+        print("[calibrate] Step 1: click 4 floor corners on the CCTV frame.")
+        while True:
+            display = draw_points(cctv_frame, collector_cam.points, "C")
+            cv2.imshow(WIN_CAM, display)
+            key = cv2.waitKey(30) & 0xFF
+            if key == ord("r"):
+                collector_cam.reset()
+            elif key == ord("q"):
+                cv2.destroyAllWindows()
+                sys.exit("[calibrate] Aborted by user.")
+            elif key == ord(" ") and collector_cam.done:
+                break
+            elif collector_cam.done:
+                # Auto-advance after a short pause
+                cv2.waitKey(500)
+                break
 
-    cv2.destroyWindow(WIN_CAM)
-    src_pts = np.float32(collector_cam.points)
+        cv2.destroyWindow(WIN_CAM)
+        src_pts = np.float32(collector_cam.points)
 
     # ── Step 2: Collect floorplan points (or parse --metric_coords) ─────────
     if args.metric_coords:
         dst_pts_px = metric_string_to_pixels(args.metric_coords)
         dst_meters = metric_string_to_meters(args.metric_coords)
         print(f"[calibrate] Using metric_coords (metres): {dst_meters}")
+    elif args.auto or args.src_coords:
+        # Default 10m x 8m surveillance floor polygon
+        dst_meters = [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]]
+        dst_pts_px = np.float32([[x * FLOORPLAN_SCALE, y * FLOORPLAN_SCALE] for x, y in dst_meters])
+        print(f"[calibrate] Default metric_coords applied (metres): {dst_meters}")
     else:
         WIN_FP = "Floorplan  –  click 4 matching corners  (R=reset, Q=quit)"
         cv2.namedWindow(WIN_FP, cv2.WINDOW_NORMAL)
@@ -302,11 +329,18 @@ def main() -> None:
     warped = cv2.warpPerspective(cctv_frame, H_preview, (w_fp, h_fp))
     preview = draw_verification_grid(warped, floorplan_img)
 
-    WIN_PREV = "Verification  –  press any key to save and close"
-    cv2.namedWindow(WIN_PREV, cv2.WINDOW_NORMAL)
-    cv2.imshow(WIN_PREV, preview)
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    preview_path = out_dir / f"calibration_{args.cam_id}_preview.jpg"
+    cv2.imwrite(str(preview_path), preview)
+    print(f"[calibrate] Verification preview image saved: {preview_path}")
+
+    if not args.no_gui and not args.auto and not args.src_coords:
+        WIN_PREV = "Verification  –  press any key to save and close"
+        cv2.namedWindow(WIN_PREV, cv2.WINDOW_NORMAL)
+        cv2.imshow(WIN_PREV, preview)
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
 
     # ── Save outputs ─────────────────────────────────────────────────────────
     out_dir = Path(args.output_dir)

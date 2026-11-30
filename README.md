@@ -9,6 +9,7 @@
 ```text
 Project-CV/
 ├── 1_ingestion/
+│   ├── ingest_video.py          # Direct MP4 video insert + auto-calibration + pipeline runner
 │   ├── simulate.py              # Perspective skew + synthetic shadows + low-FPS decimation
 │   ├── preprocess.py            # LAB-CLAHE shadow normalization (enhance_frame, FrameLoader)
 │   └── calibrate_homography.py  # 4-point CCTV -> true-meter homography (.npy) & zones (.json)
@@ -59,3 +60,34 @@ python 3_rag_backend/query_engine.py --ask "Which zone had the worst crowding?" 
 # 5. Launch Streamlit dashboard
 streamlit run 4_dashboard/app.py
 ```
+
+---
+
+## Inserting & Testing MP4 CCTV Videos
+
+You can directly insert and process any `.mp4` video file through the entire pipeline:
+
+### Method 1: Via CLI (`1_ingestion/ingest_video.py`)
+
+```powershell
+# Ingest and process an MP4 video (auto-calibrates homography, runs tracking, aggregates metrics)
+python 1_ingestion/ingest_video.py --video data/videos/my_cctv.mp4 --cam_id cam_custom01
+
+# Process with a frame limit (e.g. 200 frames for quick testing)
+python 1_ingestion/ingest_video.py --video data/videos/my_cctv.mp4 --cam_id cam_custom01 --max-frames 200
+
+# Interactive calibration (manually click 4 floor corners using the OpenCV GUI)
+python 1_ingestion/ingest_video.py --video data/videos/my_cctv.mp4 --cam_id cam_custom01 --interactive
+```
+
+### Method 2: Via Streamlit Dashboard
+
+1. Launch the operator console:
+   ```powershell
+   streamlit run 4_dashboard/app.py
+   ```
+2. In the sidebar under **"📥 Insert MP4 Video Feed"**:
+   - Choose or drag-and-drop your `.mp4` video file.
+   - Assign a Camera Channel ID (e.g. `cam_hallway_01`).
+   - Click **"🚀 Process & Ingest MP4"**.
+   - The dashboard runs calibration, tracking, and aggregation, then automatically refreshes with the new camera feed, KDE heatmap, and telemetry.
