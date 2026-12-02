@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import glob
 import os
+import shutil
 import subprocess
 import sys
 from typing import Any, Dict
@@ -16,7 +17,7 @@ from typing import Any, Dict
 import streamlit as st
 
 from utils.analytics import get_dataset_time_bounds, get_registered_cameras
-from utils.database import get_data_provenance_summary
+from utils.database import DEFAULT_DB_PATH, get_data_provenance_summary, get_db_connection
 
 
 def _format_ts(ts: float) -> str:
@@ -30,15 +31,61 @@ def _format_ts(ts: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+def _clear_all_history() -> None:
+    """Delete all stored detections, zone metrics, and generated media artifacts."""
+    try:
+        conn = get_db_connection(DEFAULT_DB_PATH)
+        conn.execute("DELETE FROM detections;")
+        conn.execute("DELETE FROM zone_metrics;")
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+    root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    patterns = [
+        os.path.join(root_dir, "data", "crops", "*.jpg"),
+        os.path.join(root_dir, "data", "frames", "*.jpg"),
+        os.path.join(root_dir, "data", "frames", "*.png"),
+        os.path.join(root_dir, "data", "videos", "*.mp4"),
+        os.path.join(root_dir, "data", "videos", "*.avi"),
+        os.path.join(root_dir, "data", "videos", "*.mov"),
+        os.path.join(root_dir, "data", "homography_*.npy"),
+        os.path.join(root_dir, "data", "zones_*.json"),
+        os.path.join(root_dir, "data", "calibration_*_preview.jpg"),
+        os.path.join(root_dir, "assets", "images", "cam_*_frame.jpg"),
+    ]
+    for pat in patterns:
+        for file_path in glob.glob(pat):
+            base = os.path.basename(file_path)
+            if base in ("cam_01_frame.jpg", "cam_02_frame.jpg"):
+                continue
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+
+    frames_root = os.path.join(root_dir, "data", "frames")
+    if os.path.isdir(frames_root):
+        for entry in os.listdir(frames_root):
+            sub_path = os.path.join(frames_root, entry)
+            if os.path.isdir(sub_path):
+                shutil.rmtree(sub_path, ignore_errors=True)
+
+    for key in list(st.session_state.keys()):
+        if key in ("last_rag_result", "current_ai_query") or str(key).startswith("frame_pos_"):
+            st.session_state.pop(key, None)
+
+
 def render_sidebar() -> Dict[str, Any]:
     """Render operator controls in the Streamlit sidebar."""
     st.sidebar.markdown(
         """
-        <div style="padding: 10px 0 15px 0; border-bottom: 1px solid #30363d; margin-bottom: 15px;">
-            <div style="font-size: 1.3rem; font-weight: 700; color: #00e5ff; letter-spacing: 1px;">
-                👁️ CAMPUS VISION AI
+        <div style="padding: 10px 0 15px 0; border-bottom: 1px solid #30363d; margin-bottom: 15px; font-family: Arial, Helvetica, sans-serif;">
+            <div style="font-size: 1.25rem; font-weight: 700; color: #00e5ff; letter-spacing: 1px;">
+                CAMPUS VISION AI
             </div>
-            <div style="font-size: 0.75rem; color: #8b949e; text-transform: uppercase; letter-spacing: 1px;">
+            <div style="font-size: 0.72rem; color: #8b949e; text-transform: uppercase; letter-spacing: 1px; margin-top: 2px;">
                 Surveillance Operations Console
             </div>
         </div>
@@ -46,7 +93,7 @@ def render_sidebar() -> Dict[str, Any]:
         unsafe_allow_html=True,
     )
 
-    st.sidebar.markdown("### 🎛️ Ingestion Mode")
+    st.sidebar.markdown("### Ingestion Mode")
     mode = st.sidebar.radio(
         "Surveillance Stream Source",
         options=["Historical Archive (.mp4 / DB)", "Live Stream Ingestion"],
@@ -54,21 +101,33 @@ def render_sidebar() -> Dict[str, Any]:
         help="Switch between archived CCTV logs and live stream monitoring.",
     )
     if mode == "Live Stream Ingestion":
-        st.sidebar.info(
-            "📡 **Live Stream Mode**: Refresh dashboard while `2_cv_engine/tracker_pipeline.py --source 0` "
-            "(or RTSP URL) writes detections into `data/campus_vision.db`."
+        st.sidebar.markdown(
+            """
+            <div style="background: #131b26; border: 1px solid #30363d; border-radius: 8px; padding: 10px; font-size: 0.78rem; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
+                <strong style="color: #ffd600;">Live Stream Mode:</strong> Refresh dashboard while
+                <code>2_cv_engine/tracker_pipeline.py --source 0</code> (or RTSP URL) writes detections into <code>data/campus_vision.db</code>.
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
     else:
-        st.sidebar.info("📼 **Archive Mode**: Querying stored SQLite surveillance telemetry.")
+        st.sidebar.markdown(
+            """
+            <div style="background: #131b26; border: 1px solid #30363d; border-radius: 8px; padding: 10px; font-size: 0.78rem; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
+                <strong style="color: #58a6ff;">Archive Mode:</strong> Querying stored SQLite surveillance telemetry.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
         st.sidebar.markdown(
             """
-            <div style="background: #161b22; border: 1px solid #388bfd; border-radius: 6px; padding: 10px; margin: 12px 0 8px 0;">
+            <div style="background: #161b22; border: 1px solid #388bfd; border-radius: 10px; padding: 10px 12px; margin: 12px 0 8px 0; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-weight: 700; color: #58a6ff; font-size: 0.85rem; margin-bottom: 4px;">
-                    📥 Insert MP4 Video Feed
+                    Insert MP4 Video Feed
                 </div>
                 <div style="font-size: 0.72rem; color: #8b949e;">
-                    Insert a local .mp4 to run YOLOv11n-pose + ByteTrack & update metrics.
+                    Upload a local .mp4 file (up to 800 MB) to run YOLOv11n-pose + ByteTrack and update metrics.
                 </div>
             </div>
             """,
@@ -91,7 +150,7 @@ def render_sidebar() -> Dict[str, Any]:
                 key="sidebar_existing_video_select",
             )
 
-        default_name = "cam_custom01"
+        default_name = "cam_01"
         if existing_choice and existing_choice != "-- Upload file above --":
             default_name = os.path.splitext(os.path.basename(existing_choice))[0]
 
@@ -99,13 +158,13 @@ def render_sidebar() -> Dict[str, Any]:
         max_f = st.sidebar.number_input(
             "Frames to Process",
             min_value=30,
-            max_value=3000,
+            max_value=5000,
             value=120,
             step=30,
             key="sidebar_max_f",
         )
 
-        if st.sidebar.button("🚀 Process & Ingest MP4", key="btn_ingest_mp4", use_container_width=True):
+        if st.sidebar.button("Process & Ingest MP4", key="btn_ingest_mp4", use_container_width=True):
             target_video_path = None
             if uploaded_video is not None:
                 save_dir = os.path.join("data", "videos")
@@ -117,7 +176,7 @@ def render_sidebar() -> Dict[str, Any]:
                 target_video_path = existing_choice
 
             if not target_video_path or not os.path.exists(target_video_path):
-                st.sidebar.error("Please upload an .mp4 or pick one from data/videos/.")
+                st.sidebar.error("Please upload an .mp4 file or pick one from data/videos/.")
             else:
                 with st.sidebar.status(f"Processing {custom_cam_id}..."):
                     st.write("Running YOLOv11n-pose + ByteTrack...")
@@ -141,13 +200,13 @@ def render_sidebar() -> Dict[str, Any]:
                     else:
                         st.sidebar.error(f"Processing failed: {res.stderr or res.stdout}")
 
-    st.sidebar.markdown("### 📷 Camera Selection")
+    st.sidebar.markdown("### Camera Selection")
     cams = get_registered_cameras()
     cam_options = ["ALL CAMERAS"] + [c["camera_id"] for c in cams]
-    cam_labels = {"ALL CAMERAS": "🌐 ALL CAMERAS (Unified View)"}
+    cam_labels = {"ALL CAMERAS": "ALL CAMERAS (Unified View)"}
     for c in cams:
         cam_labels[c["camera_id"]] = (
-            f"📹 {c['camera_id']} ({c.get('location_zone', 'Unassigned')} · {c.get('det_count', 0)})"
+            f"{c['camera_id']} ({c.get('location_zone', 'Unassigned')} - {c.get('det_count', 0)})"
         )
 
     selected_cam_raw = st.sidebar.selectbox(
@@ -158,30 +217,35 @@ def render_sidebar() -> Dict[str, Any]:
     )
     selected_camera = "ALL" if selected_cam_raw == "ALL CAMERAS" else selected_cam_raw
 
-    st.sidebar.markdown("### ⏱️ Timestamp Filter")
+    diag = get_data_provenance_summary()
+
+    st.sidebar.markdown("### Timestamp Filter")
     cam_arg = selected_camera if selected_camera != "ALL" else None
-    min_ts_db, max_ts_db = get_dataset_time_bounds(camera_id=cam_arg)
-
-    if max_ts_db > min_ts_db:
-        span = max_ts_db - min_ts_db
-        step = max(1.0, round(span / 100.0, 1)) if span > 10 else max(0.1, round(span / 20.0, 2))
-        time_range = st.sidebar.slider(
-            "Time Range (timestamp_sec)",
-            min_value=float(min_ts_db),
-            max_value=float(max_ts_db),
-            value=(float(min_ts_db), float(max_ts_db)),
-            step=float(step),
-            help="Filter detections by timestamp_sec.",
-        )
-        st.sidebar.caption(
-            f"🕒 `{_format_ts(time_range[0])}` → `{_format_ts(time_range[1])}` "
-            f"({time_range[1] - time_range[0]:.1f}s)"
-        )
+    if diag.get("total_records", 0) == 0:
+        time_range = (0.0, 0.0)
+        st.sidebar.caption("No timestamp records available yet.")
     else:
-        time_range = (float(min_ts_db), float(max_ts_db))
-        st.sidebar.caption(f"🕒 Snapshot: `{_format_ts(min_ts_db)}`")
+        min_ts_db, max_ts_db = get_dataset_time_bounds(camera_id=cam_arg)
+        if max_ts_db > min_ts_db:
+            span = max_ts_db - min_ts_db
+            step = max(1.0, round(span / 100.0, 1)) if span > 10 else max(0.1, round(span / 20.0, 2))
+            time_range = st.sidebar.slider(
+                "Time Range (timestamp_sec)",
+                min_value=float(min_ts_db),
+                max_value=float(max_ts_db),
+                value=(float(min_ts_db), float(max_ts_db)),
+                step=float(step),
+                help="Filter detections by timestamp_sec.",
+            )
+            st.sidebar.caption(
+                f"Window: `{_format_ts(time_range[0])}` to `{_format_ts(time_range[1])}` "
+                f"({time_range[1] - time_range[0]:.1f}s)"
+            )
+        else:
+            time_range = (float(min_ts_db), float(max_ts_db))
+            st.sidebar.caption(f"Snapshot: `{_format_ts(min_ts_db)}`")
 
-    st.sidebar.markdown("### 🎨 Heatmap Palette")
+    st.sidebar.markdown("### Heatmap Palette")
     colormap_choice = st.sidebar.selectbox(
         "Density Colormap",
         options=["inferno", "jet", "viridis"],
@@ -189,16 +253,15 @@ def render_sidebar() -> Dict[str, Any]:
     )
 
     st.sidebar.markdown("---")
-    st.sidebar.markdown("### 🛡️ Database Diagnostics")
-    diag = get_data_provenance_summary()
+    st.sidebar.markdown("### Database Diagnostics")
     status_badge = (
-        '<span style="color: #00e676;">● CONNECTED</span>'
+        '<span style="color: #00e676; background: #122822; border: 1px solid #00e676; border-radius: 999px; padding: 1px 8px; font-size: 0.7rem; font-family: \'Courier New\', Courier, monospace;">CONNECTED</span>'
         if diag.get("connected")
-        else '<span style="color: #ff1744;">● DISCONNECTED</span>'
+        else '<span style="color: #ff1744; background: #2d1419; border: 1px solid #ff1744; border-radius: 999px; padding: 1px 8px; font-size: 0.7rem; font-family: \'Courier New\', Courier, monospace;">DISCONNECTED</span>'
     )
     st.sidebar.markdown(
         f"""
-        <div style="background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 10px; font-size: 0.8rem;">
+        <div style="background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 10px; font-size: 0.8rem; font-family: Arial, Helvetica, sans-serif; margin-bottom: 10px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
                 <span style="color: #8b949e;">Detections:</span>
                 <strong style="color: #c9d1d9;">{diag['total_records']}</strong>
@@ -211,11 +274,11 @@ def render_sidebar() -> Dict[str, Any]:
                 <span style="color: #8b949e;">Active Cameras:</span>
                 <span style="color: #c9d1d9;">{diag['camera_count']}</span>
             </div>
-            <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
+            <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
                 <span style="color: #8b949e;">Occluded Tracks:</span>
                 <span style="color: #ff9100;">{diag['occluded_count']}</span>
             </div>
-            <div style="display: flex; justify-content: space-between;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
                 <span style="color: #8b949e;">SQLite Status:</span>
                 {status_badge}
             </div>
@@ -223,6 +286,10 @@ def render_sidebar() -> Dict[str, Any]:
         """,
         unsafe_allow_html=True,
     )
+
+    if st.sidebar.button("Clear All History", key="btn_clear_history", use_container_width=True):
+        _clear_all_history()
+        st.rerun()
 
     return {
         "mode": mode,

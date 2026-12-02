@@ -23,10 +23,10 @@ def render_zone_congestion_analysis(
 ) -> None:
     """Render live Schema-A zone congestion bar chart and breakdown cards."""
     st.markdown(
-        '<div style="border-top: 1px solid #30363d; padding-top: 20px; margin-top: 25px; margin-bottom: 12px;">'
+        '<div style="border-top: 1px solid #30363d; padding-top: 20px; margin-top: 25px; margin-bottom: 12px; font-family: Arial, Helvetica, sans-serif;">'
         '<div style="display: flex; justify-content: space-between; align-items: center;">'
-        '<span style="font-size: 1.25rem; font-weight: 700; color: #c9d1d9;">📊 Zone-wise Congestion Analysis</span>'
-        '<span style="background: #1c2738; border: 1px solid #1f6feb; border-radius: 4px; padding: 2px 8px; font-size: 0.7rem; color: #58a6ff; font-family: monospace;">LIVE SQLITE TELEMETRY</span>'
+        '<span style="font-size: 1.25rem; font-weight: 700; color: #c9d1d9;">Zone-wise Congestion Analysis</span>'
+        '<span style="background: #1c2738; border: 1px solid #1f6feb; border-radius: 999px; padding: 2px 10px; font-size: 0.7rem; color: #58a6ff; font-family: \'Courier New\', Courier, monospace;">LIVE SQLITE TELEMETRY</span>'
         "</div>"
         '<div style="font-size: 0.82rem; color: #8b949e; margin-top: 4px;">'
         "Dynamic breakdown of detections, walking speed, and estimated transit delay by <code>zone_id</code>."
@@ -85,7 +85,7 @@ def render_zone_congestion_analysis(
             max_cnt = max(int(chart_df["Detection Count"].max()), 1)
             bars = (
                 alt.Chart(chart_df)
-                .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5, size=50)
+                .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6, size=50)
                 .encode(
                     x=alt.X(
                         "Zone:N",
@@ -113,14 +113,25 @@ def render_zone_congestion_analysis(
                 .encode(x=alt.X("Zone:N", sort=None), y="Detection Count:Q", text="Detection Count:Q")
             )
             st.altair_chart(
-                (bars + labels).properties(height=260).configure_view(strokeWidth=0),
+                (bars + labels)
+                .properties(height=260, background="#131720")
+                .configure(background="#131720", font="Arial, Helvetica, sans-serif")
+                .configure_axis(
+                    domainColor="#30363d",
+                    tickColor="#30363d",
+                    gridColor="#21262d",
+                    labelColor="#c9d1d9",
+                    titleColor="#8b949e",
+                )
+                .configure_view(strokeWidth=0, fill="#131720"),
+                theme=None,
                 use_container_width=True,
             )
 
     with col_breakdown:
         with st.container(border=True):
             st.markdown(
-                '<div style="font-size: 0.85rem; font-weight: 700; color: #00e5ff; margin-bottom: 12px; text-transform: uppercase;">Zone Traffic Breakdown</div>',
+                '<div style="font-size: 0.85rem; font-weight: 700; color: #00e5ff; margin-bottom: 12px; text-transform: uppercase; font-family: Arial, Helvetica, sans-serif;">Zone Traffic Breakdown</div>',
                 unsafe_allow_html=True,
             )
             for _, r in chart_df.iterrows():
@@ -133,14 +144,14 @@ def render_zone_congestion_analysis(
                     badge_txt, badge_fg, badge_bg = "FREE FLOW", "#00e676", "#122822"
 
                 st.markdown(
-                    f'<div style="background: #131720; border-left: 3px solid {r["Color"]}; border-radius: 4px; padding: 8px 12px; margin-bottom: 8px;">'
+                    f'<div style="background: #131720; border-left: 3px solid {r["Color"]}; border-radius: 6px; padding: 8px 12px; margin-bottom: 8px; font-family: Arial, Helvetica, sans-serif;">'
                     f'<div style="display: flex; justify-content: space-between; align-items: center;">'
                     f'<span style="font-weight: 600; color: #ffffff; font-size: 0.85rem;">{r["Zone"]}</span>'
-                    f'<span style="color: {badge_fg}; font-size: 0.7rem; font-weight: 700; font-family: monospace; background: {badge_bg}; padding: 2px 6px; border-radius: 3px;">{badge_txt}</span>'
+                    f'<span style="color: {badge_fg}; font-size: 0.7rem; font-weight: 700; font-family: \'Courier New\', Courier, monospace; background: {badge_bg}; padding: 2px 8px; border-radius: 999px;">{badge_txt}</span>'
                     f"</div>"
                     f'<div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: #8b949e; margin-top: 4px;">'
                     f'<span>Detections: <strong style="color: {r["Color"]};">{r["Detection Count"]}</strong> ({r["Percentage"]})</span>'
-                    f'<span>Speed: <strong>{r["Avg Speed (m/s)"]:.2f} m/s</strong> · Delay: <strong style="color: #ff9100;">{dly:.1f}s</strong></span>'
+                    f'<span>Speed: <strong>{r["Avg Speed (m/s)"]:.2f} m/s</strong> | Delay: <strong style="color: #ff9100;">{dly:.1f}s</strong></span>'
                     f"</div></div>",
                     unsafe_allow_html=True,
                 )

@@ -35,12 +35,12 @@ def render_query_panel(camera_id: str, time_range: tuple) -> None:
     """Render the Ollama Text-to-SQL query panel and visual evidence gallery."""
     st.markdown(
         """
-        <div style="border-top: 1px solid #30363d; padding-top: 20px; margin-top: 25px;">
+        <div style="border-top: 1px solid #30363d; padding-top: 20px; margin-top: 25px; font-family: Arial, Helvetica, sans-serif;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                 <div style="font-size: 1.25rem; font-weight: 700; color: #c9d1d9;">
-                    🤖 Grounded Campus Surveillance AI Query Engine
+                    Grounded Campus Surveillance AI Query Engine
                 </div>
-                <div style="background: #1c2738; border: 1px solid #1f6feb; border-radius: 4px; padding: 3px 10px; font-size: 0.72rem; color: #58a6ff; font-family: monospace;">
+                <div style="background: #1c2738; border: 1px solid #1f6feb; border-radius: 999px; padding: 3px 12px; font-size: 0.72rem; color: #58a6ff; font-family: 'Courier New', Courier, monospace;">
                     OLLAMA TEXT-TO-SQL (ZERO HALLUCINATION)
                 </div>
             </div>
@@ -53,45 +53,23 @@ def render_query_panel(camera_id: str, time_range: tuple) -> None:
         unsafe_allow_html=True,
     )
 
-    preset_questions = [
-        "Which zone had the worst crowding and highest transit delay?",
-        "Which camera recorded the highest crowd density?",
-        "Show occluded pedestrian detections and their zones.",
-        "What is the average walking speed per zone?",
-    ]
-
-    p_col1, p_col2 = st.columns(2)
-    selected_preset = None
-    with p_col1:
-        if st.button(f"📌 {preset_questions[0]}", key="btn_q0", use_container_width=True):
-            selected_preset = preset_questions[0]
-        if st.button(f"📌 {preset_questions[1]}", key="btn_q1", use_container_width=True):
-            selected_preset = preset_questions[1]
-    with p_col2:
-        if st.button(f"📌 {preset_questions[2]}", key="btn_q2", use_container_width=True):
-            selected_preset = preset_questions[2]
-        if st.button(f"📌 {preset_questions[3]}", key="btn_q3", use_container_width=True):
-            selected_preset = preset_questions[3]
-
     if "current_ai_query" not in st.session_state:
-        st.session_state.current_ai_query = preset_questions[0]
-    if selected_preset:
-        st.session_state.current_ai_query = selected_preset
+        st.session_state.current_ai_query = ""
 
     with st.form("surveillance_ai_query_form", clear_on_submit=False):
         user_query = st.text_input(
             "Natural Language Surveillance Inquiry",
             value=st.session_state.current_ai_query,
-            placeholder="e.g. Which zone had the slowest walking speed?",
+            placeholder="Ask a question about active camera detections or zones...",
         )
         col_btn, col_info = st.columns([1, 4])
         with col_btn:
-            submitted = st.form_submit_button("🔍 Run Analysis", use_container_width=True)
+            submitted = st.form_submit_button("Run Analysis", use_container_width=True)
         with col_info:
-            st.caption("🔒 Enforces read-only SQLite SELECT queries with deterministic 0-row fallback.")
+            st.caption("Enforces read-only SQLite SELECT queries with deterministic 0-row fallback.")
 
-    if submitted or selected_preset:
-        active_query = selected_preset or user_query
+    if submitted and user_query.strip():
+        active_query = user_query.strip()
         st.session_state.current_ai_query = active_query
         with st.spinner("Generating read-only SQL via local Ollama and verifying against SQLite..."):
             st.session_state.last_rag_result = ask_campus_ai(
@@ -103,32 +81,32 @@ def render_query_panel(camera_id: str, time_range: tuple) -> None:
 
     res = st.session_state.get("last_rag_result")
     if not res:
-        st.info("Click a quick query or press **Run Analysis** to query the local Ollama Text-to-SQL engine.")
+        st.info("Enter a surveillance question and press Run Analysis to query the local Ollama Text-to-SQL engine.")
         return
 
     status = res.get("grounding_status", "UNKNOWN")
     if status == "VERIFIED_DB_GROUNDED":
-        grounding_badge = "● DB VERIFIED GROUNDING"
+        grounding_badge = "DB VERIFIED GROUNDING"
         badge_color = "#3fb950"
     elif status == "NO_DATA_MATCH":
-        grounding_badge = "● ZERO-ROW FALLBACK"
+        grounding_badge = "ZERO-ROW FALLBACK"
         badge_color = "#ffd600"
     else:
-        grounding_badge = f"⚠️ {status}"
+        grounding_badge = status
         badge_color = "#ff7b72"
 
     st.markdown(
         f"""
-        <div style="background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 18px; margin-top: 15px;">
+        <div style="background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 18px; margin-top: 15px; font-family: Arial, Helvetica, sans-serif;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid #21262d; padding-bottom: 8px;">
                 <div style="font-size: 0.88rem; font-weight: 700; color: #00e5ff;">
-                    💡 AI SURVEILLANCE FINDINGS
+                    AI SURVEILLANCE FINDINGS
                 </div>
                 <div style="display: flex; gap: 8px;">
-                    <span style="background: #1b2f27; border: 1px solid {badge_color}; border-radius: 4px; padding: 2px 8px; font-size: 0.7rem; color: {badge_color}; font-family: monospace;">
+                    <span style="background: #1b2f27; border: 1px solid {badge_color}; border-radius: 999px; padding: 2px 10px; font-size: 0.7rem; color: {badge_color}; font-family: 'Courier New', Courier, monospace;">
                         {grounding_badge}
                     </span>
-                    <span style="background: #21262d; border: 1px solid #30363d; border-radius: 4px; padding: 2px 8px; font-size: 0.7rem; color: #8b949e; font-family: monospace;">
+                    <span style="background: #21262d; border: 1px solid #30363d; border-radius: 999px; padding: 2px 10px; font-size: 0.7rem; color: #8b949e; font-family: 'Courier New', Courier, monospace;">
                         {res.get("backend_mode", "OLLAMA_TEXT_TO_SQL")}
                     </span>
                 </div>
@@ -152,10 +130,10 @@ def render_visual_evidence_gallery(evidence_list: List[Dict[str, Any]]) -> None:
     """Render cropped CCTV evidence cards backed by `[camera_id, timestamp_sec, bbox_json, crop_path]`."""
     st.markdown(
         """
-        <div style="margin-top: 25px; margin-bottom: 10px;">
+        <div style="margin-top: 25px; margin-bottom: 10px; font-family: Arial, Helvetica, sans-serif;">
             <div style="display: flex; justify-content: space-between; align-items: center;">
                 <div style="font-size: 1.1rem; font-weight: 600; color: #c9d1d9;">
-                    📸 Visual Forensic Evidence Gallery
+                    Visual Forensic Evidence Gallery
                 </div>
                 <div style="font-size: 0.75rem; color: #8b949e;">
                     Verified [Camera_ID, Timestamp, Bounding Box / Crop]
@@ -169,7 +147,7 @@ def render_visual_evidence_gallery(evidence_list: List[Dict[str, Any]]) -> None:
     if not evidence_list:
         st.markdown(
             """
-            <div style="background: #161b22; border: 1px dashed #30363d; border-radius: 6px; padding: 20px; text-align: center; color: #8b949e; font-size: 0.85rem;">
+            <div style="background: #161b22; border: 1px dashed #30363d; border-radius: 8px; padding: 20px; text-align: center; color: #8b949e; font-size: 0.85rem; font-family: Arial, Helvetica, sans-serif;">
                 No visual evidence crops returned for this query.
             </div>
             """,
@@ -191,8 +169,8 @@ def render_visual_evidence_gallery(evidence_list: List[Dict[str, Any]]) -> None:
 
             st.markdown(
                 f"""
-                <div style="background: #161b22; border: 1px solid #30363d; border-top: 2px solid #00e5ff; border-radius: 6px; padding: 8px; margin-bottom: 4px;">
-                    <div style="font-size: 0.72rem; color: #00e5ff; font-weight: 600; font-family: monospace;">
+                <div style="background: #161b22; border: 1px solid #30363d; border-top: 2px solid #00e5ff; border-radius: 8px; padding: 8px; margin-bottom: 4px; font-family: Arial, Helvetica, sans-serif;">
+                    <div style="font-size: 0.72rem; color: #00e5ff; font-weight: 600; font-family: 'Courier New', Courier, monospace;">
                         {cam_id}
                     </div>
                     <div style="font-size: 0.68rem; color: #8b949e;">
@@ -211,7 +189,7 @@ def render_visual_evidence_gallery(evidence_list: List[Dict[str, Any]]) -> None:
             else:
                 st.markdown(
                     """
-                    <div style="background: #21262d; border-radius: 4px; height: 120px; display: flex; align-items: center; justify-content: center; color: #8b949e; font-size: 0.75rem;">
+                    <div style="background: #21262d; border-radius: 6px; height: 120px; display: flex; align-items: center; justify-content: center; color: #8b949e; font-size: 0.75rem; font-family: Arial, Helvetica, sans-serif;">
                         [Crop Unavailable]
                     </div>
                     """,
@@ -220,7 +198,7 @@ def render_visual_evidence_gallery(evidence_list: List[Dict[str, Any]]) -> None:
 
             st.markdown(
                 f"""
-                <div style="background: #161b22; border: 1px solid #30363d; border-radius: 4px; padding: 6px; font-size: 0.68rem; color: #8b949e; margin-top: 4px;">
+                <div style="background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 6px; font-size: 0.68rem; color: #8b949e; margin-top: 4px; font-family: Arial, Helvetica, sans-serif;">
                     <div><strong>BBox:</strong> <code>{bbox_str}</code></div>
                 </div>
                 """,

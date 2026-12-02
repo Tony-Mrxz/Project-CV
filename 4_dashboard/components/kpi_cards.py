@@ -20,11 +20,11 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
         footfall_sub = f"{unique_tracks} unique track IDs" if has_data else "No records in filter"
         st.markdown(
             f"""
-            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid #00e5ff; border-radius: 8px; padding: 14px 18px;">
+            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid #00e5ff; border-radius: 10px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
-                    👥 Total Footfall Detections
+                    Total Footfall Detections
                 </div>
-                <div style="font-size: 1.85rem; font-weight: 700; color: #00e5ff; font-family: monospace;">
+                <div style="font-size: 1.85rem; font-weight: 700; color: #00e5ff; font-family: 'Courier New', Courier, monospace;">
                     {footfall_val}
                 </div>
                 <div style="font-size: 0.72rem; color: #8b949e; margin-top: 4px;">
@@ -45,9 +45,9 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
         )
         st.markdown(
             f"""
-            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {bottleneck_color}; border-radius: 8px; padding: 14px 18px;">
+            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {bottleneck_color}; border-radius: 10px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
-                    ⚠️ Peak Bottleneck Zone
+                    Peak Bottleneck Zone
                 </div>
                 <div style="font-size: 1.45rem; font-weight: 700; color: {bottleneck_color}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                     {bottleneck_val}
@@ -67,11 +67,11 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
         density_sub = "Metric Zone Density" if is_calibrated else "Uncalibrated"
         st.markdown(
             f"""
-            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {density_color}; border-radius: 8px; padding: 14px 18px;">
+            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {density_color}; border-radius: 10px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
-                    📐 Peak Crowd Density
+                    Peak Crowd Density
                 </div>
-                <div style="font-size: 1.55rem; font-weight: 700; color: {density_color}; font-family: monospace;">
+                <div style="font-size: 1.55rem; font-weight: 700; color: {density_color}; font-family: 'Courier New', Courier, monospace;">
                     {density_val}
                 </div>
                 <div style="font-size: 0.72rem; color: #8b949e; margin-top: 4px;">
@@ -89,11 +89,11 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
         delay_color = "#ff9100" if max_delay > 15 else "#00e676"
         st.markdown(
             f"""
-            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {delay_color}; border-radius: 8px; padding: 14px 18px;">
+            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {delay_color}; border-radius: 10px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
-                    ⏳ Max Transit Delay
+                    Max Transit Delay
                 </div>
-                <div style="font-size: 1.85rem; font-weight: 700; color: {delay_color}; font-family: monospace;">
+                <div style="font-size: 1.85rem; font-weight: 700; color: {delay_color}; font-family: 'Courier New', Courier, monospace;">
                     {delay_str}
                 </div>
                 <div style="font-size: 0.72rem; color: #8b949e; margin-top: 4px;">

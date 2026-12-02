@@ -6,10 +6,14 @@ Campus Vision AI - Surveillance Operations Console (Schema A).
 
 import glob
 import importlib
+import json
 import os
+import re
 import subprocess
 import sys
 
+import cv2
+import pandas as pd
 import streamlit as st
 
 # Ensure project root is on sys.path
@@ -23,7 +27,6 @@ os.makedirs(os.environ["MPLCONFIGDIR"], exist_ok=True)
 
 st.set_page_config(
     page_title="Campus Vision AI | Operator Console",
-    page_icon="👁️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -31,16 +34,33 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    .stApp {
-        background-color: #0e1117;
+    html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
+        background-color: #0e1117 !important;
+        color: #c9d1d9 !important;
+        font-family: Arial, Helvetica, sans-serif !important;
+    }
+    h1, h2, h3, h4, p, label, .stMarkdown, .stCaption {
         color: #c9d1d9;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-family: Arial, Helvetica, sans-serif;
+    }
+    code, pre, kbd, samp {
+        background-color: #21262d !important;
+        color: #58a6ff !important;
+        border: 1px solid #30363d !important;
+        border-radius: 6px !important;
+        padding: 1px 6px !important;
+        font-family: "Courier New", Courier, monospace !important;
     }
     div[data-testid="stVerticalBlock"] > div { border-color: #30363d; }
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        background-color: #131720 !important;
+        border: 1px solid #30363d !important;
+        border-radius: 10px !important;
+    }
     div[data-testid="stMetric"] {
         background-color: #161b22;
         border: 1px solid #30363d;
-        border-radius: 8px;
+        border-radius: 10px;
         padding: 12px;
     }
     div[data-testid="stMetricLabel"] {
@@ -51,29 +71,88 @@ st.markdown(
     }
     div[data-testid="stMetricValue"] {
         color: #00e5ff !important;
-        font-family: monospace;
+        font-family: "Courier New", Courier, monospace;
     }
     .stButton>button {
-        background-color: #161b22;
-        color: #58a6ff;
-        border: 1px solid #30363d;
-        border-radius: 6px;
+        background-color: #161b22 !important;
+        color: #58a6ff !important;
+        border: 1px solid #30363d !important;
+        border-radius: 8px !important;
         font-size: 0.82rem;
+        font-family: Arial, Helvetica, sans-serif;
     }
     .stButton>button:hover {
-        background-color: #21262d;
-        border-color: #58a6ff;
-        color: #ffffff;
+        background-color: #21262d !important;
+        border-color: #58a6ff !important;
+        color: #ffffff !important;
     }
     div[data-testid="stFormSubmitButton"]>button {
-        background-color: #1f6feb;
-        color: #ffffff;
-        border: 1px solid #388bfd;
+        background-color: #1f6feb !important;
+        color: #ffffff !important;
+        border: 1px solid #388bfd !important;
+        border-radius: 8px !important;
         font-weight: 600;
+        font-family: Arial, Helvetica, sans-serif;
     }
     section[data-testid="stSidebar"] {
-        background-color: #161b22;
-        border-right: 1px solid #30363d;
+        background-color: #161b22 !important;
+        border-right: 1px solid #30363d !important;
+    }
+    section[data-testid="stSidebar"] h1,
+    section[data-testid="stSidebar"] h2,
+    section[data-testid="stSidebar"] h3,
+    section[data-testid="stSidebar"] label,
+    section[data-testid="stSidebar"] .stMarkdown p {
+        color: #c9d1d9 !important;
+    }
+    div[data-testid="stExpander"] details {
+        background-color: #161b22 !important;
+        border: 1px solid #30363d !important;
+        border-radius: 10px !important;
+        color: #c9d1d9 !important;
+    }
+    div[data-testid="stExpander"] summary,
+    div[data-testid="stExpander"] summary span {
+        color: #c9d1d9 !important;
+    }
+    section[data-testid="stFileUploaderDropzone"] {
+        background-color: #0e1117 !important;
+        border: 1px dashed #30363d !important;
+        border-radius: 10px !important;
+        color: #c9d1d9 !important;
+    }
+    section[data-testid="stFileUploaderDropzone"] small,
+    section[data-testid="stFileUploaderDropzone"] span,
+    div[data-testid="stFileUploaderFile"] {
+        color: #c9d1d9 !important;
+        background-color: #161b22 !important;
+        border-radius: 8px !important;
+    }
+    div[data-baseweb="input"] > div,
+    div[data-baseweb="base-input"] > input,
+    div[data-baseweb="select"] > div,
+    .stTextInput input,
+    .stNumberInput input {
+        background-color: #0e1117 !important;
+        color: #c9d1d9 !important;
+        border-color: #30363d !important;
+        border-radius: 8px !important;
+    }
+    div[data-testid="stNumberInput"] button {
+        background-color: #161b22 !important;
+        color: #c9d1d9 !important;
+        border-color: #30363d !important;
+    }
+    div[data-testid="stForm"] {
+        background-color: #131720 !important;
+        border: 1px solid #30363d !important;
+        border-radius: 10px !important;
+    }
+    div[data-testid="stAlert"] {
+        background-color: #131b26 !important;
+        border: 1px solid #30363d !important;
+        border-radius: 8px !important;
+        color: #c9d1d9 !important;
     }
     </style>
     """,
@@ -87,12 +166,135 @@ from utils.analytics import (  # noqa: E402
     get_zone_configurations,
 )
 from utils.database import init_db  # noqa: E402
-from components.cctv_viewer import render_cctv_viewer  # noqa: E402
-from components.heatmap import render_congestion_heatmap  # noqa: E402
-from components.kpi_cards import render_kpi_cards  # noqa: E402
-from components.query_panel import render_query_panel  # noqa: E402
+import components.cctv_viewer as cctv_viewer_component  # noqa: E402
+import components.heatmap as heatmap_component  # noqa: E402
+import components.kpi_cards as kpi_cards_component  # noqa: E402
+import components.query_panel as query_panel_component  # noqa: E402
 import components.sidebar as sidebar_component  # noqa: E402
-from components.zone_chart import render_zone_congestion_analysis  # noqa: E402
+import components.zone_chart as zone_chart_component  # noqa: E402
+
+_FRAME_FILE_RE = re.compile(r"frame_(\d+)_t([0-9]+(?:\.[0-9]+)?)\.jpg$")
+_CROP_FRAME_RE = re.compile(r"_(\d+)\.jpg$")
+
+
+def _ensure_split_frames_for_camera(cam: str) -> None:
+    """Split and annotate frames from `data/videos/<cam>.mp4` if not yet saved."""
+    cam_dir = os.path.join("data", "frames", cam)
+    if glob.glob(os.path.join(cam_dir, "frame_*_t*.jpg")):
+        return
+
+    video_path = os.path.join("data", "videos", f"{cam}.mp4")
+    if not os.path.isfile(video_path):
+        return
+
+    cam_df = fetch_detections_dataframe(camera_id=cam)
+    if cam_df is None or cam_df.empty:
+        return
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return
+
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        fps = fps if fps and fps > 1.0 else 25.0
+
+        grouped: dict[tuple[int, float], list[dict]] = {}
+        for _, row in cam_df.iterrows():
+            ts = float(row["timestamp_sec"])
+            crop_p = str(row.get("crop_path") or "")
+            m = _CROP_FRAME_RE.search(os.path.basename(crop_p))
+            f_idx = int(m.group(1)) if m else max(0, int(round(ts * fps)))
+            grouped.setdefault((f_idx, ts), []).append(row.to_dict())
+
+        os.makedirs(cam_dir, exist_ok=True)
+        for (f_idx, ts), rows in sorted(grouped.items()):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            for rec in rows:
+                try:
+                    b = json.loads(rec.get("bbox_json") or "{}")
+                    cv2.rectangle(
+                        frame,
+                        (int(b["x1"]), int(b["y1"])),
+                        (int(b["x2"]), int(b["y2"])),
+                        (0, 230, 118),
+                        2,
+                    )
+                    cv2.putText(
+                        frame,
+                        f"ID:{rec.get('track_id')} {rec.get('zone_id') or ''}",
+                        (int(b["x1"]), max(20, int(b["y1"]) - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5,
+                        (0, 230, 118),
+                        2,
+                    )
+                except Exception:
+                    continue
+            out_path = os.path.join(cam_dir, f"frame_{f_idx:06d}_t{ts:.3f}.jpg")
+            cv2.imwrite(out_path, frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    finally:
+        cap.release()
+
+
+def _discover_split_frames(
+    camera_id: str,
+    df_filtered: pd.DataFrame,
+    time_range: tuple[float, float],
+) -> list[dict]:
+    """Discover split per-frame JPEGs saved during video processing."""
+    frames_root = os.path.join("data", "frames")
+    candidate_cams: list[str] = []
+    if camera_id and camera_id != "ALL":
+        candidate_cams = [camera_id]
+    elif df_filtered is not None and not df_filtered.empty and "camera_id" in df_filtered.columns:
+        candidate_cams = [str(c) for c in df_filtered["camera_id"].dropna().unique().tolist()]
+
+    min_t, max_t = time_range
+    apply_range = max_t > min_t or (df_filtered is not None and not df_filtered.empty)
+
+    discovered: list[dict] = []
+    for cam in candidate_cams:
+        _ensure_split_frames_for_camera(cam)
+        cam_dir = os.path.join(frames_root, cam)
+        if not os.path.isdir(cam_dir):
+            continue
+        for path in sorted(glob.glob(os.path.join(cam_dir, "frame_*_t*.jpg"))):
+            match = _FRAME_FILE_RE.search(os.path.basename(path))
+            if not match:
+                continue
+            f_idx = int(match.group(1))
+            f_ts = float(match.group(2))
+            if apply_range and not (min_t - 0.005 <= f_ts <= max_t + 0.005):
+                continue
+            discovered.append(
+                {
+                    "camera_id": cam,
+                    "frame_idx": f_idx,
+                    "timestamp_sec": f_ts,
+                    "path": path.replace("\\", "/"),
+                }
+            )
+        if discovered:
+            break
+
+    discovered.sort(key=lambda item: (item["timestamp_sec"], item["frame_idx"]))
+    return discovered
+
+
+def _slice_frame_detections(df_filtered: pd.DataFrame, selected_frame: dict | None) -> pd.DataFrame:
+    """Return rows in `df_filtered` belonging to `selected_frame`."""
+    if selected_frame is None or df_filtered is None or df_filtered.empty:
+        return pd.DataFrame()
+    cam = selected_frame["camera_id"]
+    ts = float(selected_frame["timestamp_sec"])
+    mask = (df_filtered["timestamp_sec"] - ts).abs() <= 0.002
+    if "camera_id" in df_filtered.columns:
+        mask = mask & (df_filtered["camera_id"] == cam)
+    return df_filtered[mask].copy()
 
 # Ensure Schema-A tables exist without overwriting any existing detections
 try:
@@ -103,6 +305,11 @@ except Exception as exc:
 
 def main() -> None:
     importlib.reload(sidebar_component)
+    importlib.reload(kpi_cards_component)
+    importlib.reload(cctv_viewer_component)
+    importlib.reload(heatmap_component)
+    importlib.reload(zone_chart_component)
+    importlib.reload(query_panel_component)
     controls = sidebar_component.render_sidebar()
     active_cam = controls["camera_id"]
     time_range = controls["time_range"]
@@ -117,18 +324,19 @@ def main() -> None:
                     <span style="font-size: 1.85rem; font-weight: 800; color: #ffffff; letter-spacing: -0.5px;">
                         CAMPUS VISION AI
                     </span>
-                    <span style="background: #122822; border: 1px solid #00e676; border-radius: 4px; padding: 3px 10px; font-size: 0.72rem; color: #00e676; font-family: monospace; font-weight: 600;">
-                        ● SURVEILLANCE ONLINE
+                    <span style="background: #122822; border: 1px solid #00e676; border-radius: 999px; padding: 3px 12px; font-size: 0.72rem; color: #00e676; font-family: 'Courier New', Courier, monospace; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+                        <span style="width: 7px; height: 7px; border-radius: 999px; background: #00e676; display: inline-block;"></span>
+                        SURVEILLANCE ONLINE
                     </span>
-                    <span style="background: #1c2738; border: 1px solid #388bfd; border-radius: 4px; padding: 3px 10px; font-size: 0.72rem; color: #58a6ff; font-family: monospace;">
-                        FOOTFALL & CONGESTION HEATMAP
+                    <span style="background: #1c2738; border: 1px solid #388bfd; border-radius: 999px; padding: 3px 12px; font-size: 0.72rem; color: #58a6ff; font-family: 'Courier New', Courier, monospace;">
+                        FOOTFALL &amp; CONGESTION HEATMAP
                     </span>
                 </div>
                 <div style="font-size: 0.85rem; color: #8b949e; margin-top: 4px;">
-                    LAB-CLAHE Ingestion, Pose-Based Occlusion Grounding, Metric Homography & Ollama Text-to-SQL RAG
+                    LAB-CLAHE Ingestion, Pose-Based Occlusion Grounding, Metric Homography &amp; Ollama Text-to-SQL RAG
                 </div>
             </div>
-            <div style="text-align: right; font-family: monospace; font-size: 0.75rem; color: #8b949e;">
+            <div style="text-align: right; font-family: 'Courier New', Courier, monospace; font-size: 0.75rem; color: #8b949e;">
                 <div>MODE: <span style="color: #00e5ff;">"""
         + mode.upper()
         + """</span></div>
@@ -139,22 +347,21 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    # ── MP4 Video Ingestion Studio ──────────────────────────────────────────
-    is_insert_active = ("Insert" in str(mode))
-    with st.expander("📥 Insert & Ingest MP4 CCTV Video File", expanded=is_insert_active):
+    # MP4 Video Ingestion Studio
+    with st.expander("Insert & Ingest MP4 CCTV Video File (up to 800 MB)", expanded=False):
         st.markdown(
             """
-            <div style="background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 12px; margin-bottom: 12px; font-size: 0.82rem; color: #8b949e;">
-                <strong style="color: #00e5ff;">MP4 Pipeline Runner:</strong> Upload or select an <code>.mp4</code> CCTV recording.
+            <div style="background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 12px; margin-bottom: 12px; font-size: 0.82rem; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
+                <strong style="color: #00e5ff;">MP4 Pipeline Runner:</strong> Upload or select an <code>.mp4</code> CCTV recording (up to 800 MB).
                 The system automatically applies <strong>LAB-CLAHE</strong> shadow normalization, estimates 4-point ground homography,
-                runs <strong>YOLOv11n-pose + ByteTrack</strong> with occlusion foot-estimation, and logs detections & metrics into SQLite.
+                runs <strong>YOLOv11n-pose + ByteTrack</strong> with occlusion foot-estimation, and logs detections &amp; metrics into SQLite.
             </div>
             """,
             unsafe_allow_html=True,
         )
         c_up1, c_up2, c_up3 = st.columns([2, 1, 1])
         with c_up1:
-            uploaded_file = st.file_uploader("Upload local .mp4 video file", type=["mp4"], key="main_mp4_uploader")
+            uploaded_file = st.file_uploader("Upload local .mp4 video file (Max 800 MB)", type=["mp4"], key="main_mp4_uploader")
             existing_mp4s = sorted(glob.glob(os.path.join("data", "videos", "*.mp4")))
             existing_choice = None
             if existing_mp4s:
@@ -165,9 +372,9 @@ def main() -> None:
                     key="existing_mp4_select",
                 )
         with c_up2:
-            default_cam_name = "cam_inserted01"
+            default_cam_name = "cam_01"
             if existing_choice and existing_choice != "-- None (Upload file above) --":
-                default_cam_name = Path(existing_choice).stem
+                default_cam_name = os.path.splitext(os.path.basename(existing_choice))[0]
             cam_name = st.text_input("Camera Channel ID", value=default_cam_name, key="main_cam_id_input")
             start_f = st.number_input("Start Frame (skip intro)", min_value=0, value=0, step=10, key="main_start_frame")
         with c_up3:
@@ -185,7 +392,7 @@ def main() -> None:
                 help="Check to open interactive window to click 4 floor corners (leave unchecked for auto-calibration)",
             )
 
-        if st.button("🚀 Process & Ingest MP4 Video", key="btn_run_mp4_ingest", use_container_width=True):
+        if st.button("Process & Ingest MP4 Video", key="btn_run_mp4_ingest", use_container_width=True):
             target_path = None
             if uploaded_file is not None:
                 os.makedirs(os.path.join("data", "videos"), exist_ok=True)
@@ -239,31 +446,90 @@ def main() -> None:
         zones_config_df=zones_cfg,
         df_zone_metrics=df_zone_metrics,
     )
-    render_kpi_cards(kpis)
+    kpi_cards_component.render_kpi_cards(kpis)
 
     st.markdown("<div style='margin-bottom: 20px;'></div>", unsafe_allow_html=True)
 
+    split_frames = _discover_split_frames(active_cam, df_filtered, time_range)
+    selected_frame = None
+    df_frame = pd.DataFrame()
+
+    if split_frames:
+        frame_cam = split_frames[0]["camera_id"]
+        pos_key = f"frame_pos_{frame_cam}"
+        max_pos = len(split_frames) - 1
+        cur_pos = int(st.session_state.get(pos_key, 0))
+        st.session_state[pos_key] = min(max(cur_pos, 0), max_pos)
+
+        def _step_frame(delta: int, key: str = pos_key, limit: int = max_pos) -> None:
+            st.session_state[key] = min(max(int(st.session_state.get(key, 0)) + delta, 0), limit)
+
+        c_prev, c_slide, c_next = st.columns([1, 6, 1], vertical_alignment="bottom")
+        with c_prev:
+            st.button(
+                "Prev Frame",
+                key=f"btn_prev_{frame_cam}",
+                on_click=_step_frame,
+                args=(-1,),
+                disabled=st.session_state[pos_key] <= 0,
+                use_container_width=True,
+            )
+        with c_slide:
+            if max_pos > 0:
+                pos = st.select_slider(
+                    "Split Frame & Synchronized Thermal View",
+                    options=list(range(len(split_frames))),
+                    key=pos_key,
+                    format_func=lambda idx: (
+                        f"Frame {split_frames[idx]['frame_idx']} | "
+                        f"t={split_frames[idx]['timestamp_sec']:.2f}s "
+                        f"({idx + 1}/{len(split_frames)})"
+                    ),
+                )
+            else:
+                pos = 0
+                st.caption(
+                    f"Frame {split_frames[0]['frame_idx']} | "
+                    f"t={split_frames[0]['timestamp_sec']:.2f}s (1/1)"
+                )
+        with c_next:
+            st.button(
+                "Next Frame",
+                key=f"btn_next_{frame_cam}",
+                on_click=_step_frame,
+                args=(1,),
+                disabled=st.session_state[pos_key] >= max_pos,
+                use_container_width=True,
+            )
+
+        selected_frame = split_frames[pos]
+        df_frame = _slice_frame_detections(df_filtered, selected_frame)
+
     col_left, col_right = st.columns([1, 1], gap="medium")
     with col_left:
-        render_cctv_viewer(
+        cctv_viewer_component.render_cctv_viewer(
             camera_id=active_cam,
             df_filtered=df_filtered,
             mode=mode,
+            selected_frame=selected_frame,
+            df_frame=df_frame,
         )
     with col_right:
-        render_congestion_heatmap(
+        heatmap_component.render_congestion_heatmap(
             df_filtered=df_filtered,
             colormap=colormap,
             zones_cfg=zones_cfg,
             camera_id=active_cam,
+            selected_frame=selected_frame,
+            df_frame=df_frame,
         )
 
-    render_zone_congestion_analysis(
+    zone_chart_component.render_zone_congestion_analysis(
         df_filtered=df_filtered,
         df_zone_metrics=df_zone_metrics,
     )
 
-    render_query_panel(
+    query_panel_component.render_query_panel(
         camera_id=active_cam,
         time_range=time_range,
     )
@@ -274,7 +540,7 @@ def main() -> None:
             <div>
                 <strong>Campus Vision AI</strong> | HackAP Problem Track 5 | Model: YOLOv11n-pose + ByteTrack + Metric Homography
             </div>
-            <div style="font-family: monospace;">
+            <div style="font-family: 'Courier New', Courier, monospace;">
                 DATABASE: SQLite3 (WAL Mode) | RAG: Local Ollama (qwen2.5:7b)
             </div>
         </div>

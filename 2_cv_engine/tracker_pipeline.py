@@ -423,6 +423,23 @@ class TrackerPipeline:
                 self.last_seen.pop(track_id, None)
                 self.tracks.pop(track_id, None)
 
+    def _annotate_frame(self, frame: np.ndarray, det_records: list[dict]) -> np.ndarray:
+        """Draw detection boxes, track IDs, and zones on a copy of ``frame``."""
+        ann_frame = frame.copy()
+        for rec in det_records:
+            b = json.loads(rec["bbox_json"])
+            cv2.rectangle(ann_frame, (int(b["x1"]), int(b["y1"])), (int(b["x2"]), int(b["y2"])), (0, 230, 118), 2)
+            cv2.putText(
+                ann_frame,
+                f"ID:{rec['track_id']} {rec.get('zone_id') or ''}",
+                (int(b["x1"]), max(20, int(b["y1"]) - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                (0, 230, 118),
+                2,
+            )
+        return ann_frame
+
     def run(
         self,
         source,
@@ -453,7 +470,15 @@ class TrackerPipeline:
         processed = 0
         total = 0
         frames_dir = os.path.join(self.crops_dir, "..", "frames")
-        os.makedirs(frames_dir, exist_ok=True)
+        cam_frames_dir = os.path.join(frames_dir, self.camera_id)
+        os.makedirs(cam_frames_dir, exist_ok=True)
+        if not live:
+            for existing in os.listdir(cam_frames_dir):
+                if existing.endswith(".jpg"):
+                    try:
+                        os.remove(os.path.join(cam_frames_dir, existing))
+                    except OSError:
+                        pass
         frame_saved = False
 
         try:
@@ -469,21 +494,12 @@ class TrackerPipeline:
                 det_records = self.process_frame(frame, frame_idx, stamp)
                 total += len(det_records)
 
-                # Save an annotated reference frame snapshot for the operator dashboard
+                ann_frame = self._annotate_frame(frame, det_records)
+                split_frame_path = os.path.join(cam_frames_dir, f"frame_{frame_idx:06d}_t{stamp:.3f}.jpg")
+                cv2.imwrite(split_frame_path, ann_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+
+                # Keep a summary snapshot as well for calibration/compatibility
                 if not frame_saved and (len(det_records) > 0 or frame_idx >= 30):
-                    ann_frame = frame.copy()
-                    for rec in det_records:
-                        b = json.loads(rec["bbox_json"])
-                        cv2.rectangle(ann_frame, (int(b["x1"]), int(b["y1"])), (int(b["x2"]), int(b["y2"])), (0, 230, 118), 2)
-                        cv2.putText(
-                            ann_frame,
-                            f"ID:{rec['track_id']} {rec.get('zone_id') or ''}",
-                            (int(b["x1"]), max(20, int(b["y1"]) - 6)),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            0.5,
-                            (0, 230, 118),
-                            2,
-                        )
                     cv2.imwrite(os.path.join(frames_dir, f"{self.camera_id}_frame.jpg"), ann_frame)
                     frame_saved = True
         finally:

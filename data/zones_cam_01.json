@@ -1,6 +1,6 @@
 {
-  "cam_id": "cam_custom01",
-  "timestamp": "2026-11-30T17:02:40.970516+00:00",
+  "cam_id": "cam_01",
+  "timestamp": "2026-12-02T11:52:24.691842+00:00",
   "units": "meters",
   "src_points_px": [
     [
@@ -61,8 +61,8 @@
   "floorplan_scale_px_per_m": 100,
   "zones": [
     {
-      "zone_id": "cam_custom01_zone_A",
-      "cam_id": "cam_custom01",
+      "zone_id": "cam_01_zone_A",
+      "cam_id": "cam_01",
       "label": "Concourse_West",
       "polygon": [
         [
@@ -84,8 +84,8 @@
       ]
     },
     {
-      "zone_id": "cam_custom01_zone_B",
-      "cam_id": "cam_custom01",
+      "zone_id": "cam_01_zone_B",
+      "cam_id": "cam_01",
       "label": "Concourse_East",
       "polygon": [
         [

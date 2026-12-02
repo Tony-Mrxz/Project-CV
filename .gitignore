@@ -22,6 +22,7 @@ data/videos/*.avi
 data/videos/*.mov
 data/frames/*.jpg
 data/frames/*.png
+data/frames/*/
 data/crops/cam_*.jpg
 data/calibration_*_preview.jpg
 data/.mpl_cache/
@@ -47,8 +48,8 @@ models/*.weights
 .DS_Store
 Thumbs.db
 
-# Streamlit runtime data & logs
-.streamlit/
+# Streamlit secrets & logs (keep .streamlit/config.toml tracked)
+.streamlit/secrets.toml
 *.log
 runs/
 outputs/

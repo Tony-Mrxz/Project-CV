@@ -383,34 +383,35 @@ def compute_gaussian_kde_heatmap(
     """
     Compute 2D Gaussian KDE over metric floor coordinates (`floor_x`, `floor_y`).
     Automatically scales `x_range` and `y_range` to the observed metric bounds
-    when not explicitly supplied.
+    when not explicitly supplied, and supports 1-2 detections per frame via an
+    isotropic 2D Gaussian kernel fallback.
     """
-    if df is None or len(df) < 3 or "floor_x" not in df.columns or "floor_y" not in df.columns:
+    if df is None or df.empty or "floor_x" not in df.columns or "floor_y" not in df.columns:
         return {
             "success": False,
-            "message": "Insufficient coordinate samples (minimum 3 detections required).",
+            "message": "No detections available for thermal view.",
             "X": None,
             "Y": None,
             "Z": None,
             "x_range": x_range or (0.0, 20.0),
             "y_range": y_range or (0.0, 15.0),
-            "sample_count": len(df) if df is not None else 0,
+            "sample_count": 0,
         }
 
     valid = df[["floor_x", "floor_y"]].dropna()
     x_vals = valid["floor_x"].values.astype(float)
     y_vals = valid["floor_y"].values.astype(float)
 
-    if len(x_vals) < 3:
+    if len(x_vals) == 0:
         return {
             "success": False,
-            "message": "Insufficient valid (floor_x, floor_y) pairs.",
+            "message": "No valid (floor_x, floor_y) pairs.",
             "X": None,
             "Y": None,
             "Z": None,
             "x_range": x_range or (0.0, 20.0),
             "y_range": y_range or (0.0, 15.0),
-            "sample_count": len(x_vals),
+            "sample_count": 0,
         }
 
     if x_range is None:
@@ -422,26 +423,27 @@ def compute_gaussian_kde_heatmap(
         pad_y = max(1.0, (ymax - ymin) * 0.15)
         y_range = (min(0.0, ymin - pad_y) if ymin >= 0 else ymin - pad_y, ymax + pad_y)
 
-    if np.var(x_vals) < 1e-4 and np.var(y_vals) < 1e-4:
-        return {
-            "success": False,
-            "message": "Coordinates have near-zero spatial variance.",
-            "X": None,
-            "Y": None,
-            "Z": None,
-            "x_range": x_range,
-            "y_range": y_range,
-            "sample_count": len(x_vals),
-        }
-
     try:
         xi = np.linspace(x_range[0], x_range[1], grid_res)
         yi = np.linspace(y_range[0], y_range[1], grid_res)
         Xi, Yi = np.meshgrid(xi, yi)
 
-        coords = np.vstack([x_vals, y_vals])
-        kde = gaussian_kde(coords, bw_method="scott")
-        Zi = kde(np.vstack([Xi.ravel(), Yi.ravel()])).reshape(Xi.shape)
+        Zi = None
+        if len(x_vals) >= 3 and (np.var(x_vals) >= 1e-4 or np.var(y_vals) >= 1e-4):
+            try:
+                coords = np.vstack([x_vals, y_vals])
+                kde = gaussian_kde(coords, bw_method="scott")
+                Zi = kde(np.vstack([Xi.ravel(), Yi.ravel()])).reshape(Xi.shape)
+            except Exception:
+                Zi = None
+
+        if Zi is None:
+            # Isotropic 2D Gaussian thermal kernel fallback for 1-2 or collinear detections on a frame
+            span = max(x_range[1] - x_range[0], y_range[1] - y_range[0], 1.0)
+            sigma = max(0.75, span * 0.06)
+            Zi = np.zeros_like(Xi, dtype=float)
+            for px, py in zip(x_vals, y_vals):
+                Zi += np.exp(-(((Xi - px) ** 2 + (Yi - py) ** 2) / (2.0 * sigma ** 2)))
 
         z_min, z_max = float(Zi.min()), float(Zi.max())
         Zi_norm = (Zi - z_min) / (z_max - z_min) if z_max > z_min else np.zeros_like(Zi)
