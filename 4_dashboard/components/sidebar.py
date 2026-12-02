@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -73,7 +74,10 @@ def _clear_all_history() -> None:
                 shutil.rmtree(sub_path, ignore_errors=True)
 
     for key in list(st.session_state.keys()):
-        if key in ("last_rag_result", "current_ai_query") or str(key).startswith("frame_pos_"):
+        if (
+            key in ("last_rag_result", "current_ai_query", "rag_chat_history", "rag_scope_sig", "active_camera_select")
+            or str(key).startswith("frame_pos_")
+        ):
             st.session_state.pop(key, None)
 
 
@@ -103,7 +107,7 @@ def render_sidebar() -> Dict[str, Any]:
     if mode == "Live Stream Ingestion":
         st.sidebar.markdown(
             """
-            <div style="background: #131b26; border: 1px solid #30363d; border-radius: 8px; padding: 10px; font-size: 0.78rem; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
+            <div style="background: #131b26; border: 1px solid #30363d; border-radius: 12px; padding: 10px; font-size: 0.78rem; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
                 <strong style="color: #ffd600;">Live Stream Mode:</strong> Refresh dashboard while
                 <code>2_cv_engine/tracker_pipeline.py --source 0</code> (or RTSP URL) writes detections into <code>data/campus_vision.db</code>.
             </div>
@@ -113,7 +117,7 @@ def render_sidebar() -> Dict[str, Any]:
     else:
         st.sidebar.markdown(
             """
-            <div style="background: #131b26; border: 1px solid #30363d; border-radius: 8px; padding: 10px; font-size: 0.78rem; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
+            <div style="background: #131b26; border: 1px solid #30363d; border-radius: 12px; padding: 10px; font-size: 0.78rem; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
                 <strong style="color: #58a6ff;">Archive Mode:</strong> Querying stored SQLite surveillance telemetry.
             </div>
             """,
@@ -122,12 +126,12 @@ def render_sidebar() -> Dict[str, Any]:
 
         st.sidebar.markdown(
             """
-            <div style="background: #161b22; border: 1px solid #388bfd; border-radius: 10px; padding: 10px 12px; margin: 12px 0 8px 0; font-family: Arial, Helvetica, sans-serif;">
+            <div style="background: #161b22; border: 1px solid #388bfd; border-radius: 12px; padding: 10px 12px; margin: 12px 0 8px 0; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-weight: 700; color: #58a6ff; font-size: 0.85rem; margin-bottom: 4px;">
                     Insert MP4 Video Feed
                 </div>
                 <div style="font-size: 0.72rem; color: #8b949e;">
-                    Upload a local .mp4 file (up to 800 MB) to run YOLOv11n-pose + ByteTrack and update metrics.
+                    Upload a local .mp4 file (up to 800 MB). Leave frames at <code>0</code> for complete video processing.
                 </div>
             </div>
             """,
@@ -151,16 +155,18 @@ def render_sidebar() -> Dict[str, Any]:
             )
 
         default_name = "cam_01"
-        if existing_choice and existing_choice != "-- Upload file above --":
+        if uploaded_video is not None:
+            default_name = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.splitext(uploaded_video.name)[0]) or "cam_01"
+        elif existing_choice and existing_choice != "-- Upload file above --":
             default_name = os.path.splitext(os.path.basename(existing_choice))[0]
 
         custom_cam_id = st.sidebar.text_input("Camera Channel ID", value=default_name, key="sidebar_cam_id_input")
         max_f = st.sidebar.number_input(
-            "Frames to Process",
-            min_value=30,
-            max_value=5000,
-            value=120,
-            step=30,
+            "Frames to Process (0 = Full Video)",
+            min_value=0,
+            max_value=20000,
+            value=0,
+            step=50,
             key="sidebar_max_f",
         )
 
@@ -179,7 +185,7 @@ def render_sidebar() -> Dict[str, Any]:
                 st.sidebar.error("Please upload an .mp4 file or pick one from data/videos/.")
             else:
                 with st.sidebar.status(f"Processing {custom_cam_id}..."):
-                    st.write("Running YOLOv11n-pose + ByteTrack...")
+                    st.write("Running LAB-CLAHE + YOLOv11n-pose + ByteTrack...")
                     res = subprocess.run(
                         [
                             sys.executable,
@@ -195,25 +201,37 @@ def render_sidebar() -> Dict[str, Any]:
                         text=True,
                     )
                     if res.returncode == 0:
-                        st.sidebar.success(f"Channel {custom_cam_id} ingested!")
+                        st.session_state["pending_select_cam"] = custom_cam_id
+                        st.session_state["rag_chat_history"] = []
+                        st.session_state.pop("last_rag_result", None)
+                        st.session_state[f"frame_pos_{custom_cam_id}"] = 0
+                        st.sidebar.success(f"Channel {custom_cam_id} ingested & synced!")
                         st.rerun()
                     else:
                         st.sidebar.error(f"Processing failed: {res.stderr or res.stdout}")
 
     st.sidebar.markdown("### Camera Selection")
     cams = get_registered_cameras()
-    cam_options = ["ALL CAMERAS"] + [c["camera_id"] for c in cams]
+    # Registered cameras are ordered by most recently ingested first
+    cam_options = [c["camera_id"] for c in cams] + ["ALL CAMERAS"]
     cam_labels = {"ALL CAMERAS": "ALL CAMERAS (Unified View)"}
-    for c in cams:
+    for idx, c in enumerate(cams):
+        tag = " [LATEST]" if idx == 0 else ""
         cam_labels[c["camera_id"]] = (
-            f"{c['camera_id']} ({c.get('location_zone', 'Unassigned')} - {c.get('det_count', 0)})"
+            f"{c['camera_id']}{tag} ({c.get('location_zone', 'Unassigned')} - {c.get('det_count', 0)})"
         )
+
+    pending_cam = st.session_state.pop("pending_select_cam", None)
+    if pending_cam and pending_cam in cam_options:
+        st.session_state["active_camera_select"] = pending_cam
+    elif "active_camera_select" not in st.session_state or st.session_state["active_camera_select"] not in cam_options:
+        st.session_state["active_camera_select"] = cam_options[0]
 
     selected_cam_raw = st.sidebar.selectbox(
         "Select Active CCTV Feed",
         options=cam_options,
         format_func=lambda x: cam_labels.get(x, x),
-        index=0,
+        key="active_camera_select",
     )
     selected_camera = "ALL" if selected_cam_raw == "ALL CAMERAS" else selected_cam_raw
 
@@ -235,6 +253,7 @@ def render_sidebar() -> Dict[str, Any]:
                 max_value=float(max_ts_db),
                 value=(float(min_ts_db), float(max_ts_db)),
                 step=float(step),
+                key=f"ts_slider_{selected_camera}",
                 help="Filter detections by timestamp_sec.",
             )
             st.sidebar.caption(
@@ -261,7 +280,7 @@ def render_sidebar() -> Dict[str, Any]:
     )
     st.sidebar.markdown(
         f"""
-        <div style="background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 10px; font-size: 0.8rem; font-family: Arial, Helvetica, sans-serif; margin-bottom: 10px;">
+        <div style="background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 10px 12px; font-size: 0.8rem; font-family: Arial, Helvetica, sans-serif; margin-bottom: 10px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
                 <span style="color: #8b949e;">Detections:</span>
                 <strong style="color: #c9d1d9;">{diag['total_records']}</strong>

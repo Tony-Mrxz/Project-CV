@@ -127,6 +127,7 @@ def run_tracker(
     max_frames: Optional[int] = None,
     start_frame: int = 0,
     model: str = "yolo11n-pose.pt",
+    replace: bool = True,
 ) -> bool:
     """Run YOLOv11n-pose + ByteTrack tracking pipeline."""
     cmd = [
@@ -141,6 +142,8 @@ def run_tracker(
         "--model",
         model,
     ]
+    if replace:
+        cmd.append("--replace")
     if max_frames and max_frames > 0:
         cmd.extend(["--max-frames", str(max_frames)])
     if start_frame and start_frame > 0:

@@ -144,7 +144,7 @@ def render_zone_congestion_analysis(
                     badge_txt, badge_fg, badge_bg = "FREE FLOW", "#00e676", "#122822"
 
                 st.markdown(
-                    f'<div style="background: #131720; border-left: 3px solid {r["Color"]}; border-radius: 6px; padding: 8px 12px; margin-bottom: 8px; font-family: Arial, Helvetica, sans-serif;">'
+                    f'<div style="background: #131720; border-left: 3px solid {r["Color"]}; border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; font-family: Arial, Helvetica, sans-serif;">'
                     f'<div style="display: flex; justify-content: space-between; align-items: center;">'
                     f'<span style="font-weight: 600; color: #ffffff; font-size: 0.85rem;">{r["Zone"]}</span>'
                     f'<span style="color: {badge_fg}; font-size: 0.7rem; font-weight: 700; font-family: \'Courier New\', Courier, monospace; background: {badge_bg}; padding: 2px 8px; border-radius: 999px;">{badge_txt}</span>'

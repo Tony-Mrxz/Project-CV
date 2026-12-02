@@ -99,7 +99,7 @@ def render_cctv_viewer(
     else:
         st.markdown(
             """
-            <div style="background: #161b22; border: 1px dashed #30363d; border-radius: 10px; padding: 54px 20px; text-align: center; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
+            <div style="background: #161b22; border: 1px dashed #30363d; border-radius: 14px; padding: 54px 20px; text-align: center; color: #8b949e; font-family: Arial, Helvetica, sans-serif;">
                 <div style="display: inline-block; background: #21262d; border: 1px solid #30363d; border-radius: 999px; padding: 4px 12px; font-size: 0.72rem; color: #58a6ff; font-family: 'Courier New', Courier, monospace; margin-bottom: 12px;">
                     NO VIDEO FEED
                 </div>
@@ -130,7 +130,7 @@ def render_cctv_viewer(
 
     st.markdown(
         f"""
-        <div style="background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 10px 14px; margin-top: 8px; font-size: 0.8rem; font-family: Arial, Helvetica, sans-serif;">
+        <div style="background: #161b22; border: 1px solid #30363d; border-radius: 14px; padding: 12px 16px; margin-top: 8px; font-size: 0.8rem; font-family: Arial, Helvetica, sans-serif;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                 <span style="color: {status_color}; font-weight: 600; font-family: 'Courier New', Courier, monospace; display: inline-flex; align-items: center; gap: 6px;">
                     <span style="width: 7px; height: 7px; border-radius: 999px; background: {status_color}; display: inline-block;"></span>

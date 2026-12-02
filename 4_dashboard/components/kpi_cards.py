@@ -20,7 +20,7 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
         footfall_sub = f"{unique_tracks} unique track IDs" if has_data else "No records in filter"
         st.markdown(
             f"""
-            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid #00e5ff; border-radius: 10px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
+            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid #00e5ff; border-radius: 14px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
                     Total Footfall Detections
                 </div>
@@ -45,7 +45,7 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
         )
         st.markdown(
             f"""
-            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {bottleneck_color}; border-radius: 10px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
+            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {bottleneck_color}; border-radius: 14px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
                     Peak Bottleneck Zone
                 </div>
@@ -67,7 +67,7 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
         density_sub = "Metric Zone Density" if is_calibrated else "Uncalibrated"
         st.markdown(
             f"""
-            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {density_color}; border-radius: 10px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
+            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {density_color}; border-radius: 14px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
                     Peak Crowd Density
                 </div>
@@ -89,7 +89,7 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
         delay_color = "#ff9100" if max_delay > 15 else "#00e676"
         st.markdown(
             f"""
-            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {delay_color}; border-radius: 10px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
+            <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid {delay_color}; border-radius: 14px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
                     Max Transit Delay
                 </div>

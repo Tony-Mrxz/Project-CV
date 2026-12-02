@@ -85,7 +85,7 @@ def load_zones_from_json(data_dir: str = _DATA_DIR) -> List[Dict[str, Any]]:
 
 
 def get_registered_cameras(db_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Retrieve distinct cameras and their observed zones from Schema-A `detections`."""
+    """Retrieve distinct cameras ordered by most recently ingested first."""
     try:
         conn = get_db_connection(db_path)
         df = pd.read_sql_query(
@@ -93,11 +93,12 @@ def get_registered_cameras(db_path: Optional[str] = None) -> List[Dict[str, Any]
             SELECT
                 camera_id,
                 GROUP_CONCAT(DISTINCT zone_id) AS zones,
-                COUNT(*) AS det_count
+                COUNT(*) AS det_count,
+                MAX(id) AS latest_id
             FROM detections
             WHERE camera_id IS NOT NULL
             GROUP BY camera_id
-            ORDER BY camera_id;
+            ORDER BY latest_id DESC, camera_id ASC;
             """,
             conn,
         )
@@ -109,6 +110,7 @@ def get_registered_cameras(db_path: Optional[str] = None) -> List[Dict[str, Any]
                     "camera_id": row["camera_id"],
                     "location_zone": row["zones"] or "Unassigned",
                     "det_count": int(row["det_count"]),
+                    "latest_id": int(row["latest_id"] or 0),
                 }
             )
         return records

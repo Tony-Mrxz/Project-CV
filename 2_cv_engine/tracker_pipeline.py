@@ -297,6 +297,12 @@ class DetectionWriter:
         if self._pending >= self.commit_every:
             self.flush()
 
+    def clear_camera(self, camera_id: Optional[str] = None) -> None:
+        """Delete previous detection rows for ``camera_id`` before re-ingesting."""
+        target = camera_id or self.camera_id
+        self.connection.execute("DELETE FROM detections WHERE camera_id = ?", (target,))
+        self.connection.commit()
+
     def flush(self) -> None:
         self.connection.commit()
         self._pending = 0
@@ -494,7 +500,7 @@ class TrackerPipeline:
                 if not ok:
                     break
                 frame_idx += 1
-                if max_frames is not None and processed >= max_frames:
+                if max_frames is not None and max_frames > 0 and processed >= max_frames:
                     break
                 processed += 1
                 stamp = time.time() if live else round(frame_idx / fps, 3)
@@ -533,8 +539,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fps", type=float, default=None, help="override frame rate used for timestamps")
     parser.add_argument("--width", type=int, default=None, help="force capture width (live cameras)")
     parser.add_argument("--height", type=int, default=None, help="force capture height (live cameras)")
-    parser.add_argument("--max-frames", type=int, default=None, help="stop tracking after processing N frames")
+    parser.add_argument("--max-frames", type=int, default=None, help="stop tracking after processing N frames (0 or omitted = full video)")
     parser.add_argument("--start-frame", type=int, default=0, help="start tracking from frame N (skips intro screens)")
+    parser.add_argument("--replace", action="store_true", help="clear prior detections and crops for this camera-id before tracking")
     return parser
 
 
@@ -546,7 +553,18 @@ def main(argv: Optional[list[str]] = None) -> None:
     homography_path = npy_homography if os.path.isfile(npy_homography) else json_homography
     homography = load_homography(homography_path)
     zones = load_zones(os.path.join(args.data_dir, f"zones_{args.camera_id}.json"))
+    crops_dir = os.path.join(args.data_dir, "crops")
     writer = DetectionWriter(os.path.join(args.data_dir, "campus_vision.db"), args.camera_id)
+    if args.replace:
+        writer.clear_camera(args.camera_id)
+        if os.path.isdir(crops_dir):
+            prefix = f"{args.camera_id}_"
+            for fname in os.listdir(crops_dir):
+                if fname.startswith(prefix) and fname.endswith(".jpg"):
+                    try:
+                        os.remove(os.path.join(crops_dir, fname))
+                    except OSError:
+                        pass
 
     source = parse_source(args.source)
     pipeline = TrackerPipeline(
@@ -555,7 +573,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         zones=zones,
         writer=writer,
         model_path=args.model,
-        crops_dir=os.path.join(args.data_dir, "crops"),
+        crops_dir=crops_dir,
         conf=args.conf,
         device=args.device,
         tracker=args.tracker,

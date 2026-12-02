@@ -222,7 +222,7 @@ def render_congestion_heatmap(
 
     st.markdown(
         f"""
-        <div style="background: #161b22; border-left: 3px solid #58a6ff; padding: 8px 12px; border-radius: 6px; font-size: 0.74rem; color: #8b949e; margin-top: 4px; font-family: Arial, Helvetica, sans-serif;">
+        <div style="background: #161b22; border-left: 3px solid #58a6ff; border-radius: 12px; padding: 10px 14px; font-size: 0.74rem; color: #8b949e; margin-top: 6px; font-family: Arial, Helvetica, sans-serif;">
             {footer_text}
         </div>
         """,
