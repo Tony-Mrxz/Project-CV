@@ -66,13 +66,14 @@ LEFT_SHOULDER, RIGHT_SHOULDER = 5, 6
 LEFT_HIP, RIGHT_HIP = 11, 12
 LEFT_ANKLE, RIGHT_ANKLE = 15, 16
 
-MIN_KPT_CONF = 0.5
+MIN_KPT_CONF = 0.45
 # (hip_y - shoulder_y) is the torso length in pixels; a person's legs are
 # roughly 1.15 torsos long, which is what we extrapolate below the hips.
 LEG_PER_TORSO = 1.15
 
 PERSON_CLASS_ID = 0
-TRACKER_CONFIG = "bytetrack.yaml"
+_CUSTOM_TRACKER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bytetrack_cctv.yaml")
+TRACKER_CONFIG = _CUSTOM_TRACKER_PATH if os.path.isfile(_CUSTOM_TRACKER_PATH) else "bytetrack.yaml"
 
 TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS detections (
@@ -201,6 +202,55 @@ def estimate_foot_point(
     return fallback_x, fallback_y, 1
 
 
+def is_valid_human_detection(
+    bbox: np.ndarray,
+    det_conf: float,
+    keypoints: Optional[np.ndarray],
+    frame_shape: tuple[int, int],
+) -> bool:
+    """
+    Validate a YOLO class-0 detection using COCO-17 pose keypoints and geometry.
+
+    Rejects non-human objects (e.g., umbrellas, bags, bollards) that lack
+    anatomical keypoints, while retaining occluded, distant, and lying humans.
+    """
+    height, width = frame_shape[:2]
+    x1, y1, x2, y2 = (float(v) for v in bbox)
+    bw = max(0.0, x2 - x1)
+    bh = max(0.0, y2 - y1)
+    if bw < 14.0 or bh < 16.0:
+        return False
+    if (bw * bh) > 0.85 * float(width * height):
+        return False
+
+    if keypoints is None or keypoints.shape[0] < 17:
+        return det_conf >= 0.78
+
+    vis_25 = keypoints[keypoints[:, 2] >= 0.25]
+    vis_40 = keypoints[keypoints[:, 2] >= 0.40]
+    n_25 = int(len(vis_25))
+    n_40 = int(len(vis_40))
+
+    # Reject objects like umbrellas/props unless they have clear human keypoints
+    if det_conf < 0.78:
+        if n_25 < 3:
+            return False
+        span_x = float(vis_25[:, 0].max() - vis_25[:, 0].min())
+        span_y = float(vis_25[:, 1].max() - vis_25[:, 1].min())
+        if max(span_x, span_y) < 0.12 * max(bw, bh):
+            return False
+
+    # Borderline low-confidence detections (e.g. 0.18-0.32) need core body joints
+    # (head/shoulders/hips) so occluded & lying humans pass while clutter drops.
+    if det_conf < 0.32:
+        core_indices = (0, 1, 2, 3, 4, 5, 6, 11, 12)
+        core_vis = sum(1 for idx in core_indices if keypoints[idx, 2] >= 0.25)
+        if n_25 < 4 or n_40 < 2 or core_vis < 2:
+            return False
+
+    return True
+
+
 def keypoints_to_xy_conf(result, index: int) -> Optional[np.ndarray]:
     """Return a ``(17, 3)`` float32 array of ``(x, y, conf)`` for detection ``index``."""
     keypoints = getattr(result, "keypoints", None)
@@ -322,7 +372,8 @@ class TrackerPipeline:
         writer: DetectionWriter,
         model_path: str = "yolo11n-pose.pt",
         crops_dir: str = os.path.join("data", "crops"),
-        conf: float = 0.25,
+        conf: float = 0.18,
+        imgsz: int = 960,
         device: Optional[str] = None,
         tracker: str = TRACKER_CONFIG,
     ):
@@ -342,6 +393,8 @@ class TrackerPipeline:
             "persist": True,
             "classes": [PERSON_CLASS_ID],
             "conf": conf,
+            "iou": 0.50,
+            "imgsz": imgsz,
             "verbose": False,
         }
         if device:
@@ -375,7 +428,10 @@ class TrackerPipeline:
         records: list[dict] = []
         for index, track_id in enumerate(ids):
             bbox = xyxy[index]
+            det_conf = float(confs[index])
             keypoints = keypoints_to_xy_conf(result, index)
+            if not is_valid_human_detection(bbox, det_conf, keypoints, (height, width)):
+                continue
             foot_x, foot_y, is_occluded = estimate_foot_point(keypoints, bbox, frame_shape=(height, width))
 
             floor_point = pixel_to_floor(self.homography, foot_x, foot_y)
@@ -437,18 +493,24 @@ class TrackerPipeline:
                 self.tracks.pop(track_id, None)
 
     def _annotate_frame(self, frame: np.ndarray, det_records: list[dict]) -> np.ndarray:
-        """Draw detection boxes, track IDs, and zones on a copy of ``frame``."""
+        """Draw detection boxes, track IDs, occlusion state, and zones on ``frame``."""
         ann_frame = frame.copy()
         for rec in det_records:
             b = json.loads(rec["bbox_json"])
-            cv2.rectangle(ann_frame, (int(b["x1"]), int(b["y1"])), (int(b["x2"]), int(b["y2"])), (0, 230, 118), 2)
+            is_occ = int(rec.get("is_occluded") or 0)
+            color = (0, 165, 255) if is_occ else (0, 230, 118)
+            conf_val = b.get("conf")
+            conf_str = f" {conf_val:.2f}" if conf_val is not None else ""
+            occ_str = " [OCCL]" if is_occ else ""
+            label = f"ID:{rec['track_id']}{conf_str}{occ_str} {rec.get('zone_id') or ''}".strip()
+            cv2.rectangle(ann_frame, (int(b["x1"]), int(b["y1"])), (int(b["x2"]), int(b["y2"])), color, 2)
             cv2.putText(
                 ann_frame,
-                f"ID:{rec['track_id']} {rec.get('zone_id') or ''}",
+                label,
                 (int(b["x1"]), max(20, int(b["y1"]) - 6)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.5,
-                (0, 230, 118),
+                color,
                 2,
             )
         return ann_frame
@@ -534,7 +596,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-dir", default="data", help="directory holding data/ and data/crops/")
     parser.add_argument("--model", default="yolo11n-pose.pt", help="ultralytics pose weights")
     parser.add_argument("--tracker", default=TRACKER_CONFIG, help="ByteTrack config name or path")
-    parser.add_argument("--conf", type=float, default=0.25, help="detection confidence threshold")
+    parser.add_argument("--conf", type=float, default=0.18, help="detection confidence threshold (paired with pose keypoint filter)")
+    parser.add_argument("--imgsz", type=int, default=960, help="YOLO inference image size (higher improves distant/lying human recall)")
     parser.add_argument("--device", default=None, help='ultralytics device, e.g. "0" or "cpu"')
     parser.add_argument("--fps", type=float, default=None, help="override frame rate used for timestamps")
     parser.add_argument("--width", type=int, default=None, help="force capture width (live cameras)")
@@ -575,6 +638,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         model_path=args.model,
         crops_dir=crops_dir,
         conf=args.conf,
+        imgsz=args.imgsz,
         device=args.device,
         tracker=args.tracker,
     )

@@ -1,0 +1,10 @@
+# ByteTrack configuration tuned for low-FPS, occluded, and lying CCTV pedestrians.
+# Paired with pose-keypoint anatomical validation in tracker_pipeline.py to
+# reject non-human false positives (e.g., umbrellas, bags, pillars).
+tracker_type: bytetrack
+track_high_thresh: 0.20
+track_low_thresh: 0.10
+new_track_thresh: 0.18
+track_buffer: 45
+match_thresh: 0.80
+fuse_score: True

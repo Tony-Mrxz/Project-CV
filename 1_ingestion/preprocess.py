@@ -59,29 +59,26 @@ import numpy as np
 # Core enhancement function
 # ---------------------------------------------------------------------------
 
+_CLAHE = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+
+
 def enhance_frame(frame: np.ndarray) -> np.ndarray:
     """
-    Convert BGR → LAB, apply CLAHE on L-channel, convert back to BGR.
+    Convert BGR -> LAB, lift severely underexposed shadow frames gently,
+    apply CLAHE on L-channel only, and convert back to BGR.
 
-    Uses clipLimit=2.5 and tileGridSize=(8, 8) to normalise harsh ground-plane
-    shadows without introducing colour artefacts.
-
-    Parameters
-    ----------
-    frame : np.ndarray
-        Input BGR image (uint8, H × W × 3).
-
-    Returns
-    -------
-    np.ndarray
-        Shadow-normalised BGR frame (uint8, same shape as input).
+    Uses clipLimit=2.0 and tileGridSize=(8, 8) to normalise harsh ground-plane
+    shadows without introducing colour or edge artefacts.
     """
     lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
     l, a, b = cv2.split(lab)
 
-    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-    l_eq = clahe.apply(l)
+    # Gentle luminance lift only for globally dark CCTV frames
+    if float(l.mean()) < 90.0:
+        l_norm = np.clip(l.astype(np.float32) / 255.0, 0.0, 1.0)
+        l = np.clip(np.power(l_norm, 0.85) * 255.0, 0, 255).astype(np.uint8)
 
+    l_eq = _CLAHE.apply(l)
     lab_eq = cv2.merge([l_eq, a, b])
     return cv2.cvtColor(lab_eq, cv2.COLOR_LAB2BGR)
 
