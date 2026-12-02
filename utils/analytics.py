@@ -30,6 +30,8 @@ ZONE_DEFAULTS: Dict[str, Dict[str, float]] = {
     "Intersection_A": {"area_m2": 120.0, "length_m": 15.0},
     "Corridor_North": {"area_m2": 60.0, "length_m": 25.0},
     "Dining_Hall":    {"area_m2": 200.0, "length_m": 20.0},
+    "cam_01_zone_A":  {"area_m2": 40.0, "length_m": 8.0},
+    "cam_01_zone_B":  {"area_m2": 40.0, "length_m": 8.0},
 }
 DEFAULT_AREA_M2 = 100.0
 DEFAULT_LENGTH_M = 15.0
@@ -330,29 +332,43 @@ def calculate_kpis(
     if use_zm:
         zm = df_zone_metrics.copy()
         zm["zone_id"] = zm["zone_id"].fillna("Unassigned")
-        zone_avg_delays = zm.groupby("zone_id")["avg_delay_sec"].mean().to_dict()
-        max_delay = round(float(zm["avg_delay_sec"].max()), 1)
-        avg_delay = round(float(zm["avg_delay_sec"].mean()), 1)
-        highest_density = round(float(zm["density_ppm2"].max()), 3)
-        valid_zm_spd = zm["avg_speed_mps"].dropna()
+        zm_assigned = zm[zm["zone_id"] != "Unassigned"]
+        zm_kpi = zm_assigned if not zm_assigned.empty else zm
+        zone_avg_delays = zm_kpi.groupby("zone_id")["avg_delay_sec"].mean().to_dict()
+        max_delay = round(float(zm_kpi["avg_delay_sec"].max()), 1)
+        avg_delay = round(float(zm_kpi["avg_delay_sec"].mean()), 1)
+        highest_density = round(float(zm_kpi["density_ppm2"].max()), 3)
+        valid_zm_spd = zm_kpi["avg_speed_mps"].dropna()
         avg_speed = round(float(valid_zm_spd.mean()), 2) if not valid_zm_spd.empty else 0.0
     else:
-        zone_avg_delays = work_df.groupby("zone_id")["est_delay_sec"].mean().to_dict()
-        max_delay = round(float(work_df["est_delay_sec"].max()), 1)
-        avg_delay = round(float(work_df["est_delay_sec"].mean()), 1)
-        valid_spd = work_df["speed_mps"].dropna() if "speed_mps" in work_df.columns else pd.Series(dtype=float)
+        assigned_df = work_df[work_df["zone_id"] != "Unassigned"]
+        kpi_df = assigned_df if not assigned_df.empty else work_df
+        zone_avg_delays = kpi_df.groupby("zone_id")["est_delay_sec"].mean().to_dict()
+        max_delay = round(float(kpi_df["est_delay_sec"].max()), 1)
+        avg_delay = round(float(kpi_df["est_delay_sec"].mean()), 1)
+        valid_spd = kpi_df["speed_mps"].dropna() if "speed_mps" in kpi_df.columns else pd.Series(dtype=float)
         avg_speed = round(float(valid_spd.mean()), 2) if not valid_spd.empty else 0.0
 
         zone_densities = []
         for zid, cnt in zone_counts.items():
+            if str(zid) == "Unassigned" and not assigned_df.empty:
+                continue
             area = area_lookup.get(str(zid), DEFAULT_AREA_M2)
             if area > 0:
-                zone_densities.append(cnt / area)
+                if "track_id" in work_df.columns:
+                    z_tracks = work_df.loc[work_df["zone_id"] == zid, "track_id"].dropna().nunique()
+                    hc = int(z_tracks) if z_tracks > 0 else int(cnt)
+                else:
+                    hc = int(cnt)
+                zone_densities.append(hc / area)
         highest_density = round(max(zone_densities), 3) if zone_densities else None
 
-    # Bottleneck score combines volume & average transit delay
+    # Bottleneck score combines volume & average transit delay (excluding Unassigned when calibrated zones exist)
+    has_assigned_zones = any(str(zid) != "Unassigned" for zid in zone_counts.index)
     combined_scores = {}
     for zid, cnt in zone_counts.items():
+        if has_assigned_zones and str(zid) == "Unassigned":
+            continue
         dly = float(zone_avg_delays.get(zid, 0.0) or 0.0)
         combined_scores[str(zid)] = int(cnt) * (1.0 + dly / 10.0)
 

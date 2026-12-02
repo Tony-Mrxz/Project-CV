@@ -342,9 +342,16 @@ class TrackerPipeline:
             track_kwargs["device"] = device
         self.track_kwargs = track_kwargs
 
-    def process_frame(self, frame: np.ndarray, frame_idx: int, timestamp_sec: float) -> list[dict]:
+    def process_frame(
+        self,
+        frame: np.ndarray,
+        frame_idx: int,
+        timestamp_sec: float,
+        *,
+        enhanced: bool = False,
+    ) -> list[dict]:
         """Enhance, track, project, zone-tag and persist every person visible in ``frame``."""
-        enhanced_frame = enhance_frame(frame)
+        enhanced_frame = frame if enhanced else enhance_frame(frame)
         results = self.model.track(enhanced_frame, **self.track_kwargs)
         if not results:
             return []
@@ -491,10 +498,11 @@ class TrackerPipeline:
                     break
                 processed += 1
                 stamp = time.time() if live else round(frame_idx / fps, 3)
-                det_records = self.process_frame(frame, frame_idx, stamp)
+                proc_frame = enhance_frame(frame)
+                det_records = self.process_frame(proc_frame, frame_idx, stamp, enhanced=True)
                 total += len(det_records)
 
-                ann_frame = self._annotate_frame(frame, det_records)
+                ann_frame = self._annotate_frame(proc_frame, det_records)
                 split_frame_path = os.path.join(cam_frames_dir, f"frame_{frame_idx:06d}_t{stamp:.3f}.jpg")
                 cv2.imwrite(split_frame_path, ann_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
 

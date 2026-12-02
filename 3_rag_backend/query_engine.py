@@ -14,6 +14,7 @@ Schema-A RAG query engine for Campus Vision AI.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -27,16 +28,47 @@ import requests
 # ---------------------------------------------------------------------------
 _HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB = os.path.join(_HERE, "..", "data", "campus_vision.db")
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11435/api/generate")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
-# Zone physical parameters (mirrors shared_db.ZONE_CONFIG)
+# Zone physical parameters (mirrors shared_db.ZONE_CONFIG & calibrated cam_01 zones)
 ZONE_CONFIG = {
     "Intersection_A": {"area_m2": 120.0, "length_m": 15.0},
     "Corridor_North": {"area_m2":  60.0, "length_m": 25.0},
     "Dining_Hall":    {"area_m2": 200.0, "length_m": 20.0},
+    "cam_01_zone_A":  {"area_m2":  40.0, "length_m":  8.0},
+    "cam_01_zone_B":  {"area_m2":  40.0, "length_m":  8.0},
 }
 DEFAULT_AREA = 100.0
 DEFAULT_LENGTH = 15.0
+
+
+def _load_calibrated_zone_areas() -> dict[str, float]:
+    """Read polygon areas (m^2) from `data/zones_*.json` via shoelace formula."""
+    areas: dict[str, float] = {}
+    data_dir = os.path.join(_HERE, "..", "data")
+    for path in glob.glob(os.path.join(data_dir, "zones_*.json")):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except Exception:
+            continue
+        raw_zones = payload.get("zones", payload) if isinstance(payload, dict) else payload
+        if not isinstance(raw_zones, list):
+            continue
+        for entry in raw_zones:
+            if not isinstance(entry, dict):
+                continue
+            zid = entry.get("zone_id", entry.get("id", entry.get("name")))
+            pts = entry.get("polygon", entry.get("polygon_meters", entry.get("points")))
+            if not zid or not pts or len(pts) < 3:
+                continue
+            xs = [float(p[0]) for p in pts]
+            ys = [float(p[1]) for p in pts]
+            n = len(pts)
+            area = 0.5 * abs(sum(xs[i] * ys[(i + 1) % n] - xs[(i + 1) % n] * ys[i] for i in range(n)))
+            if area > 0:
+                areas[str(zid)] = round(area, 2)
+    return areas
 
 CREATE_ZONE_METRICS_DDL = """
 CREATE TABLE IF NOT EXISTS zone_metrics (
@@ -123,7 +155,7 @@ def aggregate_metrics(db_path: str = DEFAULT_DB) -> int:
         return 0
 
     rows = conn.execute(
-        """SELECT camera_id, timestamp_sec, speed_mps, zone_id, crop_path
+        """SELECT camera_id, timestamp_sec, track_id, speed_mps, zone_id, crop_path
            FROM detections ORDER BY zone_id, timestamp_sec"""
     ).fetchall()
 
@@ -137,13 +169,16 @@ def aggregate_metrics(db_path: str = DEFAULT_DB) -> int:
     # Clear old computed metrics so we don't duplicate
     conn.execute("DELETE FROM zone_metrics")
 
+    calibrated_areas = _load_calibrated_zone_areas()
+
     inserted = 0
     for (zone_id, w_start), items in sorted(buckets.items()):
         cfg = ZONE_CONFIG.get(zone_id, {})
-        area = cfg.get("area_m2", DEFAULT_AREA)
+        area = calibrated_areas.get(zone_id, cfg.get("area_m2", DEFAULT_AREA))
         length = cfg.get("length_m", DEFAULT_LENGTH)
 
-        headcount = len(items)
+        unique_tracks = {r["track_id"] for r in items if r["track_id"] is not None}
+        headcount = len(unique_tracks) if unique_tracks else len(items)
         density = round(headcount / area, 6)
 
         valid_speeds = [r["speed_mps"] for r in items if r["speed_mps"] is not None]
