@@ -14,6 +14,7 @@ Schema-A RAG query engine for Campus Vision AI.
 
 from __future__ import annotations
 
+import base64
 import glob
 import json
 import os
@@ -27,9 +28,12 @@ import requests
 # Defaults
 # ---------------------------------------------------------------------------
 _HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT_DIR = os.path.dirname(_HERE)
 DEFAULT_DB = os.path.join(_HERE, "..", "data", "campus_vision.db")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
+VISION_MODEL = os.environ.get("OLLAMA_VISION_MODEL", "llava:latest")
+MAX_VISION_TRACKS = int(os.environ.get("MAX_VISION_TRACKS", "24"))
 # Zone physical parameters (mirrors shared_db.ZONE_CONFIG & calibrated cam_01 zones)
 ZONE_CONFIG = {
     "Intersection_A": {"area_m2": 120.0, "length_m": 15.0},
@@ -100,6 +104,16 @@ CREATE TABLE IF NOT EXISTS zone_metrics (
 );
 """
 
+CREATE_APPEARANCES_DDL = """
+CREATE TABLE IF NOT EXISTS track_appearances (
+    camera_id   TEXT NOT NULL,
+    track_id    INTEGER NOT NULL,
+    crop_path   TEXT NOT NULL,
+    description TEXT NOT NULL,
+    PRIMARY KEY (camera_id, track_id, crop_path)
+);
+"""
+
 # ---------------------------------------------------------------------------
 # SQLite schema text (fed verbatim to the LLM)
 # ---------------------------------------------------------------------------
@@ -135,6 +149,19 @@ TABLE zone_metrics (
 
 _DISALLOWED_SQL_RE = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|PRAGMA|VACUUM)\b",
+    re.IGNORECASE,
+)
+
+_VISUAL_APPEARANCE_RE = re.compile(
+    r"\b("
+    r"outfit|outfits|wear|wearing|wore|clothes|clothing|apparel|attire|"
+    r"shirt|shirts|t-shirt|tee|jacket|jackets|coat|coats|hoodie|hoodies|"
+    r"sweater|sweaters|top|tops|pants|trousers|jeans|shorts|skirt|dress|"
+    r"shoes|sneakers|boots|hat|hats|cap|caps|glasses|sunglasses|mask|"
+    r"bag|bags|backpack|backpacks|purse|handbag|luggage|suitcase|umbrella|"
+    r"color|colour|colors|colours|black|white|red|blue|green|yellow|orange|"
+    r"brown|grey|gray|pink|purple|beige|tan|dark|light"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -229,9 +256,11 @@ def aggregate_metrics(db_path: str = DEFAULT_DB) -> int:
         valid_speeds = [r["speed_mps"] for r in items if r["speed_mps"] is not None]
         if valid_speeds:
             avg_speed = round(sum(valid_speeds) / len(valid_speeds), 3)
-            avg_delay = round(
-                max(0.0, (length / max(avg_speed, 0.2)) - (length / 1.3)), 2
-            )
+            per_det_delays = [
+                max(0.0, (length / max(float(spd), 0.2)) - (length / 1.3))
+                for spd in valid_speeds
+            ]
+            avg_delay = round(sum(per_det_delays) / len(per_det_delays), 2)
         else:
             avg_speed = 0.0
             avg_delay = 0.0
@@ -396,18 +425,20 @@ def _build_evidence_from_rows(
         clauses.append("timestamp_sec >= ? AND timestamp_sec <= ?")
         params.extend([float(time_range[0]), float(time_range[1])])
 
+    where_sql = " AND ".join(clauses)
     sql = (
-        "SELECT camera_id, timestamp_sec, zone_id, crop_path, bbox_json "
-        f"FROM detections WHERE {' AND '.join(clauses)} "
-        "ORDER BY CASE WHEN speed_mps IS NULL THEN 1 ELSE 0 END, speed_mps ASC "
+        "SELECT camera_id, track_id, timestamp_sec, zone_id, crop_path, bbox_json, "
+        "MIN(CASE WHEN speed_mps IS NULL THEN 999999.0 ELSE speed_mps END) AS sort_spd "
+        f"FROM detections WHERE {where_sql} "
+        "GROUP BY camera_id, COALESCE(track_id, -id) "
+        "ORDER BY sort_spd ASC, timestamp_sec ASC "
         "LIMIT ?"
     )
-    params.append(limit)
-    det_rows = conn.execute(sql, params).fetchall()
+    det_rows = conn.execute(sql, [*params, limit]).fetchall()
     if not det_rows:
         return evidence[:limit]
 
-    return [
+    picked: list[dict[str, Any]] = [
         {
             "camera_id": r["camera_id"],
             "timestamp_sec": r["timestamp_sec"],
@@ -417,6 +448,336 @@ def _build_evidence_from_rows(
         }
         for r in det_rows
     ]
+    if len(picked) < limit:
+        extra_sql = (
+            "SELECT camera_id, track_id, timestamp_sec, zone_id, crop_path, bbox_json "
+            f"FROM detections WHERE {where_sql} "
+            "ORDER BY CASE WHEN speed_mps IS NULL THEN 1 ELSE 0 END, speed_mps ASC "
+            "LIMIT ?"
+        )
+        seen_crops = {item["crop_path"] for item in picked}
+        for r in conn.execute(extra_sql, [*params, limit * 2]).fetchall():
+            cp = _normalize_crop_path(r["crop_path"])
+            if cp not in seen_crops:
+                seen_crops.add(cp)
+                picked.append(
+                    {
+                        "camera_id": r["camera_id"],
+                        "timestamp_sec": r["timestamp_sec"],
+                        "zone_id": r["zone_id"],
+                        "crop_path": cp,
+                        "bbox_json": r["bbox_json"],
+                    }
+                )
+                if len(picked) >= limit:
+                    break
+    return picked
+
+
+def _is_visual_appearance_query(question: str) -> bool:
+    """Detect questions about clothing, outfit colors, bags, or wearable items."""
+    return bool(_VISUAL_APPEARANCE_RE.search(question or ""))
+
+
+def _resolve_disk_crop(raw_path: Any) -> Optional[str]:
+    """Resolve normalized relative crop path and check it exists on disk."""
+    norm = _normalize_crop_path(raw_path)
+    if not norm:
+        return None
+    if os.path.exists(norm):
+        return norm
+    joined = os.path.join(_ROOT_DIR, norm)
+    if os.path.exists(joined):
+        return norm
+    return None
+
+
+def _describe_crop_llava(session: requests.Session, crop_path: str) -> str:
+    """Use local Ollama vision model (`llava:latest`) to describe one pedestrian crop."""
+    disk_path = crop_path if os.path.exists(crop_path) else os.path.join(_ROOT_DIR, crop_path)
+    try:
+        import cv2  # local optional import
+
+        img = cv2.imread(disk_path)
+        if img is not None:
+            h, w = img.shape[:2]
+            if h < 224:
+                scale = 224.0 / max(h, 1)
+                img = cv2.resize(
+                    img,
+                    (max(1, int(round(w * scale))), 224),
+                    interpolation=cv2.INTER_CUBIC,
+                )
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            if ok:
+                b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+            else:
+                with open(disk_path, "rb") as fh:
+                    b64 = base64.b64encode(fh.read()).decode("ascii")
+        else:
+            with open(disk_path, "rb") as fh:
+                b64 = base64.b64encode(fh.read()).decode("ascii")
+    except Exception:
+        with open(disk_path, "rb") as fh:
+            b64 = base64.b64encode(fh.read()).decode("ascii")
+
+    payload = {
+        "model": VISION_MODEL,
+        "prompt": (
+            "Describe this pedestrian's clothing colors (top/shirt/jacket/hoodie, "
+            "bottom/pants/skirt) and any bag or hat in max 8 words."
+        ),
+        "images": [b64],
+        "stream": False,
+        "keep_alive": "10m",
+        "options": {"temperature": 0.0, "num_predict": 24},
+    }
+    resp = session.post(OLLAMA_URL, json=payload, timeout=60)
+    resp.raise_for_status()
+    return resp.json().get("response", "").strip()
+
+
+def _parse_matching_track_ids(raw_text: str, valid_ids: set[int]) -> list[int]:
+    """Extract and validate integer track IDs returned by the LLM."""
+    text = (raw_text or "").strip()
+    match = re.search(r"\[[\s\d,]*\]", text)
+    if match:
+        try:
+            parsed = json.loads(match.group(0))
+            if isinstance(parsed, list):
+                out = []
+                for item in parsed:
+                    try:
+                        tid = int(item)
+                        if tid in valid_ids and tid not in out:
+                            out.append(tid)
+                    except (TypeError, ValueError):
+                        continue
+                return out
+        except Exception:
+            pass
+    return []
+
+
+def _ask_visual_appearance(
+    user_question: str,
+    db_path: str,
+    camera_filter: Optional[str],
+    time_range: Optional[Tuple[float, float]],
+) -> dict[str, Any]:
+    """
+    Answer appearance/clothing/attribute questions by inspecting unique tracked
+    pedestrian crops via local Ollama Vision (`llava:latest`) and caching results
+    in `track_appearances`.
+    """
+    crop_sql = (
+        "SELECT id, camera_id, timestamp_sec, track_id, zone_id, bbox_json, crop_path "
+        "FROM detections WHERE crop_path IS NOT NULL ORDER BY timestamp_sec ASC"
+    )
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(CREATE_APPEARANCES_DDL)
+        _apply_scope_temp_views(conn, camera_filter=camera_filter, time_range=time_range)
+        rows = [dict(r) for r in conn.execute(crop_sql).fetchall()]
+    except sqlite3.Error as exc:
+        conn.close()
+        return {
+            "answer": f"SQL execution error: {exc}",
+            "sql": crop_sql,
+            "grounding_status": "SQL_ERROR",
+            "backend_mode": "OLLAMA_VISION_LLAVA",
+            "evidence": [],
+        }
+
+    if not rows:
+        conn.close()
+        return {
+            "answer": "No verified visual evidence found in the indexed feeds.",
+            "sql": crop_sql,
+            "grounding_status": "NO_DATA_MATCH",
+            "backend_mode": "OLLAMA_VISION_LLAVA",
+            "evidence": [],
+        }
+
+    # Select the clearest representative crop for each unique (camera_id, track_id)
+    best_by_track: dict[tuple[str, int], tuple[float, int, int, dict[str, Any]]] = {}
+    for r in rows:
+        tid = r.get("track_id")
+        cam = str(r.get("camera_id") or "cam_01")
+        norm_crop = _resolve_disk_crop(r.get("crop_path"))
+        if tid is None or not norm_crop:
+            continue
+        try:
+            b = json.loads(r.get("bbox_json") or "{}")
+        except Exception:
+            b = {}
+        w = max(0, int(round(float(b.get("x2", 0)) - float(b.get("x1", 0)))))
+        h = max(0, int(round(float(b.get("y2", 0)) - float(b.get("y1", 0)))))
+        conf = float(b.get("conf", 0.5))
+        score = float(w * h) * conf
+        key = (cam, int(tid))
+        rec = dict(r)
+        rec["crop_path"] = norm_crop
+        if key not in best_by_track or score > best_by_track[key][0]:
+            best_by_track[key] = (score, w, h, rec)
+
+    if not best_by_track:
+        conn.close()
+        return {
+            "answer": "No readable pedestrian crop images are available on disk for the active scope.",
+            "sql": crop_sql,
+            "grounding_status": "NO_DATA_MATCH",
+            "backend_mode": "OLLAMA_VISION_LLAVA",
+            "evidence": [],
+        }
+
+    candidates = list(best_by_track.values())
+    legible = [c for c in candidates if c[1] >= 20 and c[2] >= 45]
+    pool = legible if legible else candidates
+    pool.sort(key=lambda item: item[0], reverse=True)
+    selected = [item[3] for item in pool[:MAX_VISION_TRACKS]]
+
+    # Look up or compute LLaVA crop appearance descriptions (cached per crop_path)
+    inspected: list[dict[str, Any]] = []
+    session = requests.Session()
+    try:
+        for rec in selected:
+            cam = str(rec["camera_id"])
+            tid = int(rec["track_id"])
+            cpath = str(rec["crop_path"])
+            cached = conn.execute(
+                "SELECT description FROM track_appearances WHERE camera_id = ? AND track_id = ? AND crop_path = ?",
+                (cam, tid, cpath),
+            ).fetchone()
+            if cached:
+                desc = cached["description"]
+            else:
+                desc = _describe_crop_llava(session, cpath)
+                conn.execute(
+                    "INSERT OR REPLACE INTO track_appearances (camera_id, track_id, crop_path, description) VALUES (?, ?, ?, ?)",
+                    (cam, tid, cpath, desc),
+                )
+                conn.commit()
+            item = dict(rec)
+            item["appearance"] = desc
+            inspected.append(item)
+    except requests.RequestException as exc:
+        conn.close()
+        return {
+            "answer": (
+                f"Local Ollama vision service error ({OLLAMA_URL}, model={VISION_MODEL}): {exc}. "
+                f"Ensure Ollama is running (`ollama serve`) and the model is pulled (`ollama pull {VISION_MODEL}`)."
+            ),
+            "sql": crop_sql,
+            "grounding_status": "OLLAMA_UNAVAILABLE",
+            "backend_mode": "OLLAMA_VISION_LLAVA",
+            "evidence": [],
+        }
+    finally:
+        session.close()
+        conn.close()
+
+    clear_inspected = [
+        it
+        for it in inspected
+        if "blurry" not in it["appearance"].lower() and "cannot" not in it["appearance"].lower()
+    ]
+    eval_pool = clear_inspected if clear_inspected else inspected
+    valid_ids = {int(it["track_id"]) for it in eval_pool}
+
+    catalog_json = json.dumps(
+        [
+            {
+                "track_id": int(it["track_id"]),
+                "camera_id": it["camera_id"],
+                "zone_id": it.get("zone_id") or "Unassigned",
+                "timestamp_sec": round(float(it["timestamp_sec"]), 2),
+                "appearance": it["appearance"],
+            }
+            for it in eval_pool
+        ],
+        indent=2,
+    )
+    filter_prompt = f"""\
+You are a strict forensic surveillance analyst.
+Below are the ONLY visually inspected unique pedestrians (`track_id`) from the active camera feed, each with a verified visual appearance description from its cropped image:
+
+{catalog_json}
+
+User question: "{user_question.strip()}"
+
+Select EVERY `track_id` whose `appearance` clearly matches what the user asked about (note: for outfit questions like "black outfits", match black tops, black hoodies, black jackets, black coats, black dresses, or all-black outfits; exclude descriptions that are purely another color or blurry).
+Return ONLY a JSON array of matching integer `track_id` values, e.g. [1, 4, 8], or [] if none match.
+"""
+    try:
+        raw_match = _ollama_generate(filter_prompt, temperature=0.0)
+    except requests.RequestException:
+        raw_match = "[]"
+
+    matched_ids = _parse_matching_track_ids(raw_match, valid_ids)
+    matched_items = [it for it in eval_pool if int(it["track_id"]) in matched_ids]
+
+    if not matched_items:
+        return {
+            "answer": (
+                f"No matching pedestrians were identified among {len(inspected)} visually inspected "
+                f"unique tracked members in the active scope."
+            ),
+            "sql": crop_sql,
+            "grounding_status": "NO_DATA_MATCH",
+            "backend_mode": "OLLAMA_VISION_LLAVA",
+            "evidence": [],
+        }
+
+    evidence = [
+        {
+            "camera_id": it["camera_id"],
+            "timestamp_sec": it["timestamp_sec"],
+            "zone_id": it.get("zone_id"),
+            "crop_path": it["crop_path"],
+            "bbox_json": it.get("bbox_json"),
+        }
+        for it in matched_items[:6]
+    ]
+
+    matched_summary_json = json.dumps(
+        [
+            {
+                "track_id": int(it["track_id"]),
+                "camera_id": it["camera_id"],
+                "zone_id": it.get("zone_id") or "Unassigned",
+                "timestamp_sec": round(float(it["timestamp_sec"]), 2),
+                "appearance": it["appearance"],
+            }
+            for it in matched_items
+        ],
+        indent=2,
+    )
+    summary_prompt = f"""\
+You are a concise campus-safety analyst. The user asked: "{user_question.strip()}"
+
+We visually inspected {len(inspected)} unique tracked pedestrians (out of {len(best_by_track)} total tracks in scope) and verified {len(matched_items)} matching member(s):
+{matched_summary_json}
+
+Write a clear 2-3 sentence answer stating the exact verified count ({len(matched_items)}), naming their `track_id`s, zones, and observed clothing descriptions ONLY from the JSON above.
+"""
+    try:
+        answer = _ollama_generate(summary_prompt, temperature=0.2)
+    except requests.RequestException:
+        ids_str = ", ".join(f"ID {it['track_id']} ({it['appearance']})" for it in matched_items[:6])
+        answer = (
+            f"Identified {len(matched_items)} tracked member(s) matching the query "
+            f"(out of {len(inspected)} visually inspected unique tracks): {ids_str}."
+        )
+
+    return {
+        "answer": answer,
+        "sql": crop_sql,
+        "grounding_status": "VERIFIED_DB_GROUNDED",
+        "backend_mode": "OLLAMA_VISION_LLAVA",
+        "evidence": evidence,
+    }
 
 
 # ===================================================================
@@ -433,6 +794,8 @@ def ask_campus_ai(
       Step 1 – LLM writes a read-only SQL SELECT from Schema A.
       Step 2 – Execute the SQL; if 0 rows return deterministic zero-hallucination
                fallback; otherwise ask LLM to summarise ONLY the returned rows.
+    Also routes visual appearance/clothing/attribute questions to local Ollama
+    Vision (`llava:latest`) over cropped pedestrian images in `data/crops/`.
 
     Returns:
         {
@@ -471,6 +834,14 @@ def ask_campus_ai(
             "evidence": [],
         }
 
+    if _is_visual_appearance_query(user_question):
+        return _ask_visual_appearance(
+            user_question=user_question,
+            db_path=db_path,
+            camera_filter=camera_filter,
+            time_range=time_range,
+        )
+
     # Build optional UI filter instructions for SQL generation
     scope_hints: list[str] = []
     if camera_filter and camera_filter != "ALL":
@@ -504,10 +875,13 @@ def ask_campus_ai(
 
     wall_clock = bool(time_bounds and time_bounds[0] >= 3600)
     clock_note = (
-        "Timestamps are seconds since midnight, so state them on a 12-hour clock "
-        "(46800 -> 1:00 PM, 47700 -> 1:15 PM)."
+        "Timestamps in the database are seconds since midnight (e.g., 46800 -> 1:00 PM); "
+        "only mention a clock time if timestamp values are present in the returned rows and relevant."
         if wall_clock
-        else "Timestamps are video-relative seconds since the clip started; report them as seconds."
+        else (
+            "Timestamps are video-relative seconds starting at 0.0s; report them in seconds "
+            "(never invent or mention a wall-clock AM/PM time like 1:00 PM)."
+        )
     )
 
     # ---- Step 1: SQL generation ----------------------------------------
@@ -524,13 +898,14 @@ How TIME is stored in this database (read this before writing any WHERE clause):
   since frame 0 (every value below 3600).
 {time_context}
 - Convert a clock time in the question with hour*3600 + minute*60 + second on a
-  24-hour clock: "1:00 PM" -> 13:00 -> 46800, "1:15 PM" -> 47700.
+  24-hour clock (for PM other than 12 PM, add 12 hours first):
+  "1:00 PM" -> 13:00 -> 46800, "1:15 PM" -> 13:15 -> 47700, "4:00 PM" -> 16:00 -> 57600.
 - To hit a point in time, select the 10-second window containing it:
   `window_start_sec <= 46800 AND window_end_sec > 46800`. For a period such as
   "between 1:00 PM and 1:30 PM", use `window_end_sec > 46800 AND window_start_sec < 48600`.
 - If the indexed range above is video-relative, subtract its start from the clock
   seconds to get the matching value instead of using 46800 directly.
-- Never filter on a timestamp outside the indexed range above.
+- Always filter on the exact clock time the user asked about (so times outside the indexed range return 0 rows).
 
 Active operator scope:
 {scope_block}
@@ -541,14 +916,13 @@ Rules:
 1. Output ONLY a single valid read-only SQLite SELECT query that answers the question.
 2. Do NOT include any explanation, markdown fences, or comments.
 3. Only SELECT statements are allowed — no INSERT, UPDATE, DELETE, DROP, ALTER, or PRAGMA.
-4. When selecting individual rows from `detections`, include camera_id, timestamp_sec, zone_id, bbox_json, and crop_path.
+4. Only reference exact table and column names from the schema above (`detections` is a table, not a column). When selecting individual rows from `detections`, include camera_id, timestamp_sec, zone_id, bbox_json, and crop_path.
 5. Limit output rows with LIMIT 50.
 6. `zone_id` holds human-readable names such as Hall_A, Hall_B, Main_Corridor. The words
    "hall", "zone", "corridor", "area" and "space" all mean `zone_id`; group by it rather than
    guessing a literal name, unless the user named one.
-7. For "which hall/zone was full, most crowded, busiest, or had the most people", query
-   `zone_metrics` and ORDER BY density_ppm2 DESC (fall back to headcount DESC), LIMIT 1,
-   scoped to the requested time. Do not count `detections` rows for crowding.
+7. For crowding, fullness, bottleneck, or transit delay questions ("which hall/zone was full, most crowded, busiest, worst crowding, or what was the average transit delay"), query
+   ONLY `zone_metrics` (do NOT join `detections`, and NEVER compute `timestamp_sec - timestamp_sec`). Select `zone_id, density_ppm2, headcount, avg_speed_mps, avg_delay_sec` directly from `zone_metrics` and ORDER BY `density_ppm2 DESC, avg_delay_sec DESC, headcount DESC`, LIMIT 1, scoped to the requested time.
 """
     try:
         raw_sql = _ollama_generate(sql_prompt, temperature=0.0)
@@ -617,8 +991,9 @@ The following rows were returned from the campus vision database:
 {rows_text}
 
 Summarise ONLY the information present in these rows in 2–3 concise
-sentences. Do NOT invent data that is not in the rows. Mention specific
-camera IDs, zones, timestamps, and counts where relevant.
+sentences. Do NOT invent data or timestamps that are not in the rows. Mention specific
+camera IDs, zones, counts, and timestamps only when present in the rows.
+Field units: `headcount` is total individuals in the zone (people), `density_ppm2` is spatial density (people/m²), `avg_speed_mps` is speed (m/s), and `avg_delay_sec` is delay (seconds).
 {clock_note}
 """
     try:

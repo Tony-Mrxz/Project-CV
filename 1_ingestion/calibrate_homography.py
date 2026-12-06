@@ -160,21 +160,20 @@ def draw_verification_grid(
 
 def build_default_zones(cam_id: str) -> list[dict]:
     """
-    Return a minimal zone-polygon template.  Coordinates are in metres and
-    should be edited to match the actual floor layout.
+    Return a zone-polygon template covering the calibrated ground plane in metres.
     """
     return [
         {
             "zone_id": f"{cam_id}_zone_A",
             "cam_id":  cam_id,
             "label":   "Concourse_West",
-            "polygon": [[0, 0], [5, 0], [5, 8], [0, 8]],
+            "polygon": [[-2, -1], [5, -1], [5, 8], [-2, 8]],
         },
         {
             "zone_id": f"{cam_id}_zone_B",
             "cam_id":  cam_id,
             "label":   "Concourse_East",
-            "polygon": [[5, 0], [10, 0], [10, 8], [5, 8]],
+            "polygon": [[5, -1], [12, -1], [12, 8], [5, 8]],
         },
     ]
 

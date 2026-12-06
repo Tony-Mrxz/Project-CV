@@ -216,6 +216,7 @@ import components.heatmap as heatmap_component  # noqa: E402
 import components.kpi_cards as kpi_cards_component  # noqa: E402
 import components.query_panel as query_panel_component  # noqa: E402
 import components.sidebar as sidebar_component  # noqa: E402
+import components.synced_player as synced_player_component  # noqa: E402
 import components.zone_chart as zone_chart_component  # noqa: E402
 
 _FRAME_FILE_RE = re.compile(r"frame_(\d+)_t([0-9]+(?:\.[0-9]+)?)\.jpg$")
@@ -386,6 +387,7 @@ def main() -> None:
     importlib.reload(kpi_cards_component)
     importlib.reload(cctv_viewer_component)
     importlib.reload(heatmap_component)
+    importlib.reload(synced_player_component)
     importlib.reload(zone_chart_component)
     importlib.reload(query_panel_component)
 
@@ -458,6 +460,7 @@ def main() -> None:
             elif existing_choice and existing_choice != "-- None (Upload file above) --":
                 default_cam_name = os.path.splitext(os.path.basename(existing_choice))[0]
             cam_name = st.text_input("Camera Channel ID", value=default_cam_name, key="main_cam_id_input")
+            start_time_main = st.text_input("Clip Start Time (24h HH:MM)", value="00:00", key="main_start_time")
             start_f = st.number_input("Start Frame (skip intro)", min_value=0, value=0, step=10, key="main_start_frame")
         with c_up3:
             max_frames_to_run = st.number_input(
@@ -496,6 +499,8 @@ def main() -> None:
                         target_path,
                         "--cam_id",
                         cam_name,
+                        "--start-time",
+                        (start_time_main.strip() or "00:00"),
                         "--max-frames",
                         str(max_frames_to_run),
                         "--start-frame",
@@ -539,84 +544,33 @@ def main() -> None:
     st.markdown("<div style='margin-bottom: 20px;'></div>", unsafe_allow_html=True)
 
     split_frames = _discover_split_frames(active_cam, df_filtered, time_range)
-    slide_frames = _sample_slide_frames(split_frames, target_slides=30)
-    selected_frame = None
-    df_frame = pd.DataFrame()
 
-    if slide_frames:
-        frame_cam = slide_frames[0]["camera_id"]
-        pos_key = f"frame_pos_{frame_cam}"
-        max_pos = len(slide_frames) - 1
-        cur_pos = int(st.session_state.get(pos_key, 0))
-        st.session_state[pos_key] = min(max(cur_pos, 0), max_pos)
-        selected_frame = slide_frames[st.session_state[pos_key]]
-        df_frame = _slice_frame_detections(df_filtered, selected_frame)
-
-    col_left, col_right = st.columns([1, 1], gap="medium")
-    with col_left:
-        cctv_viewer_component.render_cctv_viewer(
+    if split_frames:
+        synced_player_component.render_synced_video_player(
+            split_frames=split_frames,
+            df_filtered=df_filtered,
             camera_id=active_cam,
-            df_filtered=df_filtered,
-            mode=mode,
-            selected_frame=selected_frame,
-            df_frame=df_frame,
-        )
-    with col_right:
-        heatmap_component.render_congestion_heatmap(
-            df_filtered=df_filtered,
             colormap=colormap,
-            zones_cfg=zones_cfg,
-            camera_id=active_cam,
-            selected_frame=selected_frame,
-            df_frame=df_frame,
         )
-
-    # Horizontal clickable mini-slides right below the CCTV Preview + Heatmap row
-    if slide_frames:
-        frame_cam = slide_frames[0]["camera_id"]
-        pos_key = f"frame_pos_{frame_cam}"
-        active_pos = int(st.session_state.get(pos_key, 0))
-
-        def _select_slide(idx: int, key: str = pos_key) -> None:
-            st.session_state[key] = idx
-
-        with st.container(border=True):
-            st.markdown(
-                f"""
-                <div id="slide-strip-anchor" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-family: Arial, Helvetica, sans-serif;">
-                    <div style="font-size: 0.95rem; font-weight: 700; color: #c9d1d9;">
-                        🎞️ Video Frame Slides ({len(slide_frames)} Slides · {len(split_frames)} Total Frames)
-                    </div>
-                    <div style="background: #1c2738; border: 1px solid #388bfd; border-radius: 999px; padding: 2px 10px; font-size: 0.72rem; color: #58a6ff; font-family: 'Courier New', Courier, monospace;">
-                        CLICK ANY SLIDE TO SYNC PREVIEW &amp; HEATMAP
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+    else:
+        col_left, col_right = st.columns([1, 1], gap="medium")
+        with col_left:
+            cctv_viewer_component.render_cctv_viewer(
+                camera_id=active_cam,
+                df_filtered=df_filtered,
+                mode=mode,
+                selected_frame=None,
+                df_frame=pd.DataFrame(),
             )
-
-            slide_cols = st.columns(len(slide_frames))
-            for idx, slide in enumerate(slide_frames):
-                is_active = idx == active_pos
-                border_col = "#00e5ff" if is_active else "#30363d"
-                badge_col = "#00e5ff" if is_active else "#8b949e"
-                with slide_cols[idx]:
-                    st.markdown(
-                        f'<div style="background: #161b22; border: 1px solid {border_col}; border-radius: 10px; padding: 4px 6px; margin-bottom: 4px; text-align: center; font-size: 0.68rem; color: {badge_col}; font-family: \'Courier New\', Courier, monospace;">'
-                        f'{"● " if is_active else ""}#{slide["frame_idx"]} · {slide["timestamp_sec"]:.2f}s'
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
-                    if os.path.exists(slide["path"]):
-                        st.image(slide["path"], use_container_width=True)
-                    st.button(
-                        "Active" if is_active else f"Slide {idx + 1}",
-                        key=f"slide_btn_{frame_cam}_{idx}",
-                        type="primary" if is_active else "secondary",
-                        on_click=_select_slide,
-                        args=(idx,),
-                        use_container_width=True,
-                    )
+        with col_right:
+            heatmap_component.render_congestion_heatmap(
+                df_filtered=df_filtered,
+                colormap=colormap,
+                zones_cfg=zones_cfg,
+                camera_id=active_cam,
+                selected_frame=None,
+                df_frame=pd.DataFrame(),
+            )
 
     zone_chart_component.render_zone_congestion_analysis(
         df_filtered=df_filtered,

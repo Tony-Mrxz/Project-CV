@@ -365,16 +365,30 @@ def calculate_kpis(
                 zone_densities.append(hc / area)
         highest_density = round(max(zone_densities), 3) if zone_densities else None
 
-    # Bottleneck score combines volume & average transit delay (excluding Unassigned when calibrated zones exist)
+    # Bottleneck score prioritizes genuine congestion (transit delay + slow speed + unique headcount)
     has_assigned_zones = any(str(zid) != "Unassigned" for zid in zone_counts.index)
+    zone_avg_speeds = (
+        work_df.groupby("zone_id")["speed_mps"].mean().to_dict()
+        if "speed_mps" in work_df.columns
+        else {}
+    )
+    zone_unique_tracks = (
+        work_df.groupby("zone_id")["track_id"].nunique().to_dict()
+        if "track_id" in work_df.columns
+        else {}
+    )
     combined_scores = {}
     for zid, cnt in zone_counts.items():
         if has_assigned_zones and str(zid) == "Unassigned":
             continue
         dly = float(zone_avg_delays.get(zid, 0.0) or 0.0)
-        combined_scores[str(zid)] = int(cnt) * (1.0 + dly / 10.0)
+        spd = float(zone_avg_speeds.get(zid, 1.3) or 1.3)
+        hc = float(zone_unique_tracks.get(zid, cnt) or cnt)
+        combined_scores[str(zid)] = (1.0 + dly) * (hc / max(spd, 0.2))
 
     peak_zone = max(combined_scores.items(), key=lambda x: x[1])[0] if combined_scores else "None"
+    if peak_zone in zone_avg_speeds and pd.notna(zone_avg_speeds[peak_zone]):
+        avg_speed = round(float(zone_avg_speeds[peak_zone]), 2)
     is_calibrated = highest_density is not None
     density_display = f"{highest_density:.3f} people/m²" if is_calibrated else "Uncalibrated"
 

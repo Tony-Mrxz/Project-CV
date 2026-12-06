@@ -38,6 +38,10 @@ def _clear_all_history() -> None:
         conn = get_db_connection(DEFAULT_DB_PATH)
         conn.execute("DELETE FROM detections;")
         conn.execute("DELETE FROM zone_metrics;")
+        try:
+            conn.execute("DELETE FROM track_appearances;")
+        except Exception:
+            pass
         conn.commit()
         conn.close()
     except Exception:
@@ -161,6 +165,12 @@ def render_sidebar() -> Dict[str, Any]:
             default_name = os.path.splitext(os.path.basename(existing_choice))[0]
 
         custom_cam_id = st.sidebar.text_input("Camera Channel ID", value=default_name, key="sidebar_cam_id_input")
+        start_time_str = st.sidebar.text_input(
+            "Clip Start Time (24h HH:MM)",
+            value="00:00",
+            key="sidebar_start_time",
+            help="Optional wall-clock start time (e.g. 13:00 for 1:00 PM). Leave 00:00 for video-relative seconds.",
+        )
         max_f = st.sidebar.number_input(
             "Frames to Process (0 = Full Video)",
             min_value=0,
@@ -194,6 +204,8 @@ def render_sidebar() -> Dict[str, Any]:
                             target_video_path,
                             "--cam_id",
                             custom_cam_id,
+                            "--start-time",
+                            (start_time_str.strip() or "00:00"),
                             "--max-frames",
                             str(max_f),
                         ],

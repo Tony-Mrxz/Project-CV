@@ -98,10 +98,13 @@ def render_congestion_heatmap(
     target_df = df_frame if selected_frame is not None else df_filtered
     x_range, y_range = _compute_axis_bounds(df_filtered, json_zones)
     kde_res = compute_gaussian_kde_heatmap(
-        target_df, grid_res=100, x_range=x_range, y_range=y_range
+        target_df,
+        grid_res=75 if selected_frame is not None else 100,
+        x_range=x_range,
+        y_range=y_range,
     )
 
-    fig, ax = plt.subplots(figsize=(7.5, 6.2), dpi=120)
+    fig, ax = plt.subplots(figsize=(7.5, 6.2), dpi=96 if selected_frame is not None else 120)
     fig.patch.set_facecolor("#0e1117")
     ax.set_facecolor("#131720")
 
@@ -116,7 +119,7 @@ def render_congestion_heatmap(
             kde_res["X"],
             kde_res["Y"],
             kde_res["Z"],
-            levels=30,
+            levels=24 if selected_frame is not None else 30,
             cmap=cmap_name,
             alpha=0.78,
             antialiased=True,

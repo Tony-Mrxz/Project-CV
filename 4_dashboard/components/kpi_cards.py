@@ -15,14 +15,15 @@ def render_kpi_cards(kpis: Dict[str, Any]) -> None:
     has_data = kpis.get("has_data", False)
 
     with col1:
-        footfall_val = f"{kpis.get('total_footfall', 0):,}" if has_data else "N/A"
+        total_dets = kpis.get("total_footfall", 0)
         unique_tracks = kpis.get("unique_tracks", 0)
-        footfall_sub = f"{unique_tracks} unique track IDs" if has_data else "No records in filter"
+        footfall_val = f"{unique_tracks:,}" if has_data else "N/A"
+        footfall_sub = f"{total_dets:,} frame detections logged" if has_data else "No records in filter"
         st.markdown(
             f"""
             <div style="background: #161b22; border: 1px solid #30363d; border-top: 3px solid #00e5ff; border-radius: 14px; padding: 14px 18px; font-family: Arial, Helvetica, sans-serif;">
                 <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #8b949e; margin-bottom: 6px;">
-                    Total Footfall Detections
+                    Unique Footfall (Pedestrians)
                 </div>
                 <div style="font-size: 1.85rem; font-weight: 700; color: #00e5ff; font-family: 'Courier New', Courier, monospace;">
                     {footfall_val}
