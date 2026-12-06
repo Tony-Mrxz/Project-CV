@@ -42,6 +42,20 @@ DEFAULT_AREA = 100.0
 DEFAULT_LENGTH = 15.0
 
 
+def _zone_name(entry: dict, fallback: str) -> str:
+    """Resolve a zone's stored name from a `zones_*.json` entry.
+
+    Must match `2_cv_engine/tracker_pipeline.zone_name_from`, which writes the
+    same string into `detections.zone_id`; a mismatch here silently falls back to
+    DEFAULT_AREA and corrupts density_ppm2 rankings.
+    """
+    for key in ("name", "label", "zone_id", "id"):
+        value = entry.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return fallback
+
+
 def _load_calibrated_zone_areas() -> dict[str, float]:
     """Read polygon areas (m^2) from `data/zones_*.json` via shoelace formula."""
     areas: dict[str, float] = {}
@@ -55,10 +69,10 @@ def _load_calibrated_zone_areas() -> dict[str, float]:
         raw_zones = payload.get("zones", payload) if isinstance(payload, dict) else payload
         if not isinstance(raw_zones, list):
             continue
-        for entry in raw_zones:
+        for index, entry in enumerate(raw_zones):
             if not isinstance(entry, dict):
                 continue
-            zid = entry.get("zone_id", entry.get("id", entry.get("name")))
+            zid = _zone_name(entry, fallback=str(index))
             pts = entry.get("polygon", entry.get("polygon_meters", entry.get("points")))
             if not zid or not pts or len(pts) < 3:
                 continue
@@ -129,6 +143,36 @@ def _normalize_crop_path(path: Any) -> Optional[str]:
     if not path or not isinstance(path, str):
         return None
     return path.replace("\\", "/")
+
+
+def _clock(seconds: Any) -> str:
+    """Render a `timestamp_sec` value as HH:MM:SS for prompt text."""
+    try:
+        total = int(round(float(seconds)))
+    except (TypeError, ValueError):
+        return str(seconds)
+    sign = "-" if total < 0 else ""
+    total = abs(total)
+    return f"{sign}{total // 3600:02d}:{(total % 3600) // 60:02d}:{total % 60:02d}"
+
+
+def _fetch_time_bounds(db_path: str) -> Optional[Tuple[float, float]]:
+    """Return (min window_start_sec, max window_end_sec) currently indexed."""
+    try:
+        conn = sqlite3.connect(db_path)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT MIN(window_start_sec), MAX(window_end_sec) FROM zone_metrics"
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if not row or row[0] is None or row[1] is None:
+        return None
+    return float(row[0]), float(row[1])
 
 
 # ===================================================================
@@ -439,11 +483,54 @@ def ask_campus_ai(
         )
     scope_block = "\n".join(scope_hints) if scope_hints else "- Query across all cameras and timestamps unless the user specifies otherwise."
 
+    # Tell the model what time span is actually indexed, otherwise it invents
+    # clock times that no row can match and the query returns 0 rows.
+    time_bounds = _fetch_time_bounds(db_path)
+    if time_bounds:
+        lo, hi = time_bounds
+        if lo >= 3600:
+            convention = "SECONDS SINCE MIDNIGHT (wall-clock)"
+        elif hi < 3600:
+            convention = "VIDEO-RELATIVE seconds since frame 0"
+        else:
+            convention = "MIXED: some rows video-relative, some since midnight"
+        time_context = (
+            f"- Indexed range: MIN(window_start_sec) = {lo:.1f} ({_clock(lo)}) to "
+            f"MAX(window_end_sec) = {hi:.1f} ({_clock(hi)}) -> {convention}.\n"
+            f"  A clock time in the question is only answerable if it falls inside this range."
+        )
+    else:
+        time_context = "- `zone_metrics` holds no rows yet, so no time window is indexed."
+
+    wall_clock = bool(time_bounds and time_bounds[0] >= 3600)
+    clock_note = (
+        "Timestamps are seconds since midnight, so state them on a 12-hour clock "
+        "(46800 -> 1:00 PM, 47700 -> 1:15 PM)."
+        if wall_clock
+        else "Timestamps are video-relative seconds since the clip started; report them as seconds."
+    )
+
     # ---- Step 1: SQL generation ----------------------------------------
     sql_prompt = f"""\
 You are an expert SQLite analyst. The database has the following schema:
 
 {SCHEMA_TEXT}
+
+How TIME is stored in this database (read this before writing any WHERE clause):
+- `zone_metrics.window_start_sec`, `zone_metrics.window_end_sec` and `detections.timestamp_sec`
+  are REAL numbers of SECONDS. They are not dates, not datetimes, and not text.
+- Depending on how the clip was ingested they are either SECONDS SINCE MIDNIGHT
+  (1:00 PM = 46800, 1:15 PM = 47700, 12:00 PM = 43200) OR VIDEO-RELATIVE seconds
+  since frame 0 (every value below 3600).
+{time_context}
+- Convert a clock time in the question with hour*3600 + minute*60 + second on a
+  24-hour clock: "1:00 PM" -> 13:00 -> 46800, "1:15 PM" -> 47700.
+- To hit a point in time, select the 10-second window containing it:
+  `window_start_sec <= 46800 AND window_end_sec > 46800`. For a period such as
+  "between 1:00 PM and 1:30 PM", use `window_end_sec > 46800 AND window_start_sec < 48600`.
+- If the indexed range above is video-relative, subtract its start from the clock
+  seconds to get the matching value instead of using 46800 directly.
+- Never filter on a timestamp outside the indexed range above.
 
 Active operator scope:
 {scope_block}
@@ -456,6 +543,12 @@ Rules:
 3. Only SELECT statements are allowed — no INSERT, UPDATE, DELETE, DROP, ALTER, or PRAGMA.
 4. When selecting individual rows from `detections`, include camera_id, timestamp_sec, zone_id, bbox_json, and crop_path.
 5. Limit output rows with LIMIT 50.
+6. `zone_id` holds human-readable names such as Hall_A, Hall_B, Main_Corridor. The words
+   "hall", "zone", "corridor", "area" and "space" all mean `zone_id`; group by it rather than
+   guessing a literal name, unless the user named one.
+7. For "which hall/zone was full, most crowded, busiest, or had the most people", query
+   `zone_metrics` and ORDER BY density_ppm2 DESC (fall back to headcount DESC), LIMIT 1,
+   scoped to the requested time. Do not count `detections` rows for crowding.
 """
     try:
         raw_sql = _ollama_generate(sql_prompt, temperature=0.0)
@@ -526,6 +619,7 @@ The following rows were returned from the campus vision database:
 Summarise ONLY the information present in these rows in 2–3 concise
 sentences. Do NOT invent data that is not in the rows. Mention specific
 camera IDs, zones, timestamps, and counts where relevant.
+{clock_note}
 """
     try:
         summary = _ollama_generate(summary_prompt, temperature=0.3)

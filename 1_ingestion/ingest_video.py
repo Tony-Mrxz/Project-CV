@@ -20,6 +20,13 @@ python 1_ingestion/ingest_video.py --video path/to/footage.mp4 --cam_id cam01 --
 
 # 3. Interactive calibration (click 4 floor corners with OpenCV GUI):
 python 1_ingestion/ingest_video.py --video path/to/footage.mp4 --cam_id cam01 --interactive
+
+# 4. Record the clip as 1:00 PM footage so time-based questions resolve:
+python 1_ingestion/ingest_video.py --video path/to/footage.mp4 --cam_id cam01 --start-time "13:00"
+
+Zone names: edit the "name"/"label" fields in data/zones_<cam_id>.json to human
+readable ids (Hall_A, Hall_B, Main_Corridor) before ingesting so questions like
+"which hall was full?" match the zones stored in the database.
 """
 
 from __future__ import annotations
@@ -35,6 +42,49 @@ from typing import Optional
 import cv2
 
 _ROOT_DIR = Path(__file__).resolve().parent.parent
+
+_TIME_FORMAT = 'use HH:MM, HH:MM:SS (24-hour, e.g. "13:00") or a plain number of seconds'
+
+
+def parse_start_time(value) -> float:
+    """Turn ``"13:00"``, ``"13:00:30"`` or bare seconds into a timestamp offset.
+
+    A clock time becomes seconds since midnight (``13:00`` -> 46800.0), which is
+    what `2_cv_engine/tracker_pipeline.py --start-time` expects; a plain number is
+    already an offset in seconds. Kept local because this script drives the tracker
+    as a subprocess and never imports it.
+    """
+    if value is None or str(value).strip() == "":
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+
+    text = str(value).strip()
+    if ":" not in text:
+        try:
+            return float(text)
+        except ValueError as exc:
+            raise ValueError(f"invalid --start-time {value!r}: {_TIME_FORMAT}") from exc
+
+    parts = text.split(":")
+    if len(parts) not in (2, 3):
+        raise ValueError(f"invalid --start-time {value!r}: {_TIME_FORMAT}")
+    try:
+        units = [float(part) for part in parts]
+    except ValueError as exc:
+        raise ValueError(f"invalid --start-time {value!r}: {_TIME_FORMAT}") from exc
+    units = units + [0.0] * (3 - len(units))
+    hours, minutes, seconds = units
+    if hours < 0 or minutes < 0 or seconds < 0 or minutes >= 60 or seconds >= 60:
+        raise ValueError(f"invalid --start-time {value!r}: clock fields must be non-negative and < 60")
+    return hours * 3600.0 + minutes * 60.0 + seconds
+
+
+def _start_time_arg(value: str) -> float:
+    try:
+        return parse_start_time(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def validate_mp4(video_path: Path) -> tuple[bool, int, int, int]:
@@ -126,6 +176,7 @@ def run_tracker(
     cam_id: str,
     max_frames: Optional[int] = None,
     start_frame: int = 0,
+    start_time: float = 0.0,
     model: str = "yolo11n-pose.pt",
     replace: bool = True,
 ) -> bool:
@@ -141,6 +192,8 @@ def run_tracker(
         "data",
         "--model",
         model,
+        "--start-time",
+        f"{float(start_time):.3f}",
     ]
     if replace:
         cmd.append("--replace")
@@ -240,6 +293,16 @@ def parse_args() -> argparse.ArgumentParser:
         help="Start tracking from frame N (skips initial frames if needed)",
     )
     parser.add_argument(
+        "--start-time",
+        type=_start_time_arg,
+        default=0.0,
+        help=(
+            "Real-world time of the first frame, e.g. \"13:00\" / \"13:00:30\" (24-hour) or 46800 (seconds). "
+            "Offsets every timestamp_sec so questions like \"at 1:00 PM, which hall was full?\" resolve "
+            "(default: 0.0 = video-relative seconds)"
+        ),
+    )
+    parser.add_argument(
         "--model",
         default="yolo11n-pose.pt",
         help="Ultralytics pose model weights (default: yolo11n-pose.pt)",
@@ -275,6 +338,10 @@ def main() -> None:
 
     print(f"\n[ingest_video] Selected MP4 video: {video_path}")
     print(f"[ingest_video] Camera channel ID: {cam_id}")
+    if args.start_time:
+        hh = int(args.start_time // 3600) % 24
+        mm = int((args.start_time % 3600) // 60)
+        print(f"[ingest_video] Frame 0 timestamped as {hh:02d}:{mm:02d} ({args.start_time:.1f}s since midnight)")
 
     # 1. Validate MP4 video
     ok, width, height, total_frames = validate_mp4(video_path)
@@ -307,6 +374,7 @@ def main() -> None:
         cam_id=cam_id,
         max_frames=args.max_frames,
         start_frame=args.start_frame,
+        start_time=args.start_time,
         model=args.model,
     )
     if not track_ok:

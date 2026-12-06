@@ -22,9 +22,12 @@ Data files (all relative to ``--data-dir``, default ``data/``)
         json.dump(H.tolist(), open("data/homography_cam01.json", "w"))
 
 ``zones_<cam_id>.json``
-    Floor-plane polygons in metres::
+    Floor-plane polygons in metres.  A zone may be named with ``name``,
+    ``label``, ``zone_id`` or ``id``; the first one present wins, so plain
+    human-readable names that an operator can ask about in natural language
+    (``Hall_A``, ``Main_Corridor``) are preferred over generated ids::
 
-        {"zones": [{"id": "turnstile_north", "polygon": [[0, 0], [3, 0], [3, 2], [0, 2]]}]}
+        {"zones": [{"name": "Hall_A", "polygon": [[0, 0], [5, 0], [5, 8], [0, 8]]}]}
 
 ``crops/``
     Output directory for ``<cam_id>_<track_id>_<frame_idx>.jpg`` images.
@@ -36,6 +39,8 @@ Usage
 -----
     python 2_cv_engine/tracker_pipeline.py --camera-id cam01 --source videos/cam01.mp4
     python 2_cv_engine/tracker_pipeline.py --camera-id cam01 --source 0 --width 1280 --height 720
+    # Record the clip as starting at 1:00 PM so timestamps are wall-clock seconds
+    python 2_cv_engine/tracker_pipeline.py --camera-id cam01 --source cam01.mp4 --start-time 13:00
 """
 
 from __future__ import annotations
@@ -115,6 +120,22 @@ def load_homography(path: str) -> np.ndarray:
     return matrix
 
 
+def zone_name_from(entry: dict, fallback: str) -> str:
+    """Pick the human-readable name a zone should be stored under.
+
+    ``calibrate_homography.py`` emits a generated ``zone_id`` (``cam_01_zone_A``)
+    plus a readable ``label``; the label is what an operator types into a
+    question, so it wins. Must stay in sync with
+    ``3_rag_backend.query_engine._load_calibrated_zone_areas``, which looks up
+    zone areas by the same string.
+    """
+    for key in ("name", "label", "zone_id", "id"):
+        value = entry.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return fallback
+
+
 def load_zones(path: str) -> list[tuple[str, np.ndarray]]:
     """Read ``(zone_id, polygon)`` pairs in floor metres from ``path``."""
     if not os.path.isfile(path):
@@ -126,7 +147,7 @@ def load_zones(path: str) -> list[tuple[str, np.ndarray]]:
     zones: list[tuple[str, np.ndarray]] = []
     for index, entry in enumerate(raw):
         if isinstance(entry, dict):
-            zone_id = str(entry.get("id", entry.get("name", entry.get("zone_id", index))))
+            zone_id = zone_name_from(entry, fallback=str(index))
             points = entry.get("polygon", entry.get("polygon_meters", entry.get("points")))
         else:
             zone_id, points = str(index), entry
@@ -523,6 +544,7 @@ class TrackerPipeline:
         height: Optional[int] = None,
         max_frames: Optional[int] = None,
         start_frame: int = 0,
+        start_time_sec: float = 0.0,
     ) -> int:
         capture = cv2.VideoCapture(source)
         if not capture.isOpened():
@@ -565,7 +587,7 @@ class TrackerPipeline:
                 if max_frames is not None and max_frames > 0 and processed >= max_frames:
                     break
                 processed += 1
-                stamp = time.time() if live else round(frame_idx / fps, 3)
+                stamp = time.time() if live else round(start_time_sec + frame_idx / fps, 3)
                 proc_frame = enhance_frame(frame)
                 det_records = self.process_frame(proc_frame, frame_idx, stamp, enhanced=True)
                 total += len(det_records)
@@ -589,6 +611,47 @@ def parse_source(source: str):
     return int(source) if source.isdigit() else source
 
 
+def parse_start_time(value) -> float:
+    """Turn ``"13:00"``, ``"13:00:30"`` or a bare seconds value into a float offset.
+
+    A clock time becomes seconds since midnight (``13:00`` -> 46800.0) so the
+    indexed rows carry wall-clock time and natural-language queries such as
+    "at 1:00 PM" resolve; a plain number is taken as an offset in seconds.
+    """
+    if value is None or value == "":
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+
+    text = str(value).strip()
+    if ":" not in text:
+        try:
+            return float(text)
+        except ValueError as exc:
+            raise ValueError(f"invalid --start-time {value!r}: use HH:MM, HH:MM:SS, or seconds") from exc
+
+    parts = text.split(":")
+    if len(parts) not in (2, 3):
+        raise ValueError(f"invalid --start-time {value!r}: use HH:MM, HH:MM:SS, or seconds")
+    try:
+        units = [float(part) for part in parts]
+    except ValueError as exc:
+        raise ValueError(f"invalid --start-time {value!r}: use HH:MM, HH:MM:SS, or seconds") from exc
+    units = units + [0.0] * (3 - len(units))
+    hours, minutes, seconds = units
+    if hours < 0 or minutes < 0 or seconds < 0 or minutes >= 60 or seconds >= 60:
+        raise ValueError(f"invalid --start-time {value!r}: clock fields must be non-negative and < 60")
+    return hours * 3600.0 + minutes * 60.0 + seconds
+
+
+def _start_time_arg(value: str) -> float:
+    """argparse wrapper so a malformed time becomes a CLI error, not a traceback."""
+    try:
+        return parse_start_time(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Track pedestrians and log floor positions to SQLite.")
     parser.add_argument("--source", required=True, help="video file, camera index, or stream URL")
@@ -604,6 +667,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--height", type=int, default=None, help="force capture height (live cameras)")
     parser.add_argument("--max-frames", type=int, default=None, help="stop tracking after processing N frames (0 or omitted = full video)")
     parser.add_argument("--start-frame", type=int, default=0, help="start tracking from frame N (skips intro screens)")
+    parser.add_argument(
+        "--start-time",
+        type=_start_time_arg,
+        default=0.0,
+        help='wall-clock time or offset of the first frame, e.g. "13:00", "13:00:30" or 46800 (seconds) '
+        "(default: 0 = video-relative timestamps)",
+    )
     parser.add_argument("--replace", action="store_true", help="clear prior detections and crops for this camera-id before tracking")
     return parser
 
@@ -616,6 +686,10 @@ def main(argv: Optional[list[str]] = None) -> None:
     homography_path = npy_homography if os.path.isfile(npy_homography) else json_homography
     homography = load_homography(homography_path)
     zones = load_zones(os.path.join(args.data_dir, f"zones_{args.camera_id}.json"))
+    print(
+        f"[{args.camera_id}] start-time offset {args.start_time:.1f}s | zones: "
+        f"{', '.join(zone_id for zone_id, _ in zones) or 'none defined'}"
+    )
     crops_dir = os.path.join(args.data_dir, "crops")
     writer = DetectionWriter(os.path.join(args.data_dir, "campus_vision.db"), args.camera_id)
     if args.replace:
@@ -651,6 +725,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             height=args.height,
             max_frames=args.max_frames,
             start_frame=args.start_frame,
+            start_time_sec=args.start_time,
         )
     finally:
         pipeline.writer.close()
